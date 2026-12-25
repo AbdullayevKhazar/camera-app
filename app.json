@@ -2,15 +2,18 @@
   "expo": {
     "name": "Frame",
     "slug": "camera-app",
-    "version": "0.1.0",
+    "version": "1.0.0",
+    "icon": "./assets/icons/frame.png",
     "platforms": ["ios"],
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.example.framecamera",
+      "bundleIdentifier": "com.xezerabdullayev.framecamera",
       "infoPlist": {
-        "NSCameraUsageDescription": "Use the camera to preview and take photos."
+        "NSMicrophoneUsageDescription": "Record sound with your videos.",
+        "NSCameraUsageDescription": "Use the camera to preview and take photos.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "plugins": [
@@ -19,9 +22,14 @@
         "expo-media-library",
         {
           "photosPermission": false,
-          "savePhotosPermission": "Save the photos you take to your photo library."
+          "savePhotosPermission": "Save your photos and videos to your photo library."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "1eacfdd1-762b-453e-8d52-c2a82b08301a"
+      }
+    }
   }
 }

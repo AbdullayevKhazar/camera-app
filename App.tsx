@@ -1,4 +1,4 @@
-import { isRunningInExpoGo } from 'expo';
+import { isRunningInExpoGo, requireOptionalNativeModule } from 'expo';
 import { lazy, Suspense } from 'react';
 import { StatusBar, TurboModuleRegistry } from 'react-native';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
@@ -9,7 +9,12 @@ import { EntryScreen } from '@/features/entry/EntryScreen';
 // VisionCamera initializes Nitro at import time, before React can render a fallback.
 const CameraRoot = lazy(() => import('@/features/camera/CameraRoot'));
 const expoGo = isRunningInExpoGo();
-const needsBuild = expoGo || TurboModuleRegistry.get('NitroModules') == null;
+const needsBuild =
+  expoGo ||
+  TurboModuleRegistry.get('NitroModules') == null ||
+  requireOptionalNativeModule('FrameThumbnail') == null ||
+  typeof requireOptionalNativeModule<{ internalAccess?: unknown }>('FrameEngine')
+    ?.internalAccess !== 'function';
 
 export default function App() {
   return (
@@ -19,8 +24,8 @@ export default function App() {
         <EntryScreen
           message={
             expoGo
-              ? 'Expo Go cannot run this camera. Open the project in the iPhone development build.'
-              : 'This build is missing NitroModules. Install a new build that includes VisionCamera.'
+              ? 'Expo Go cannot run this camera. Open the installed Frame app.'
+              : 'The native camera engine is missing. Install an updated Frame build.'
           }
         />
       ) : (

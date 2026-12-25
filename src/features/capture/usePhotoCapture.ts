@@ -2,9 +2,8 @@ import { File } from 'expo-file-system';
 import { Asset, getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library';
 import { useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
-import type { CameraPhotoOutput } from 'react-native-vision-camera';
 
-type PendingPhoto = { uri: string; reason: 'permission' | 'save' };
+type PendingPhoto = { uri: string; original?: string; reason: 'permission' | 'save' };
 
 function removeTemporaryPhoto(uri: string) {
   try {
@@ -22,7 +21,7 @@ async function canAddPhotos() {
   return (await requestPermissionsAsync(true)).granted;
 }
 
-export function usePhotoCapture(output: CameraPhotoOutput) {
+export function usePhotoCapture() {
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingPhoto>();
@@ -34,22 +33,25 @@ export function usePhotoCapture(output: CameraPhotoOutput) {
     return () => clearTimeout(timer);
   }, [saved]);
 
-  async function captureOrRetry() {
+  async function save(file?: string, original?: string) {
     // Block a second shutter event even before React renders the disabled control.
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setSaved(false);
-    let uri = pending?.uri;
+    let uri = pending?.uri ?? file;
+    original = pending?.original ?? original;
     try {
-      if (!uri) {
-        // Capture before the iOS Photos prompt can interrupt the camera session.
-        const { filePath } = await output.capturePhotoToFile({}, {});
-        uri = filePath.startsWith('file://') ? filePath : `file://${filePath}`;
-      }
+      if (!uri) return;
       if (!(await canAddPhotos())) {
-        setPending({ uri, reason: 'permission' });
+        setPending({ uri, original, reason: 'permission' });
         return;
+      }
+      if (original) {
+        await Asset.create(uri);
+        removeTemporaryPhoto(uri);
+        uri = original;
+        original = undefined;
       }
       await Asset.create(uri);
       setPending(undefined);
@@ -57,7 +59,7 @@ export function usePhotoCapture(output: CameraPhotoOutput) {
       removeTemporaryPhoto(uri);
     } catch {
       if (uri) {
-        setPending({ uri, reason: 'save' });
+        setPending({ uri, original, reason: 'save' });
       } else {
         Alert.alert('Could not take photo', 'Check available storage and try again.');
       }
@@ -70,8 +72,9 @@ export function usePhotoCapture(output: CameraPhotoOutput) {
   function discard() {
     if (!pending || inFlight.current) return;
     removeTemporaryPhoto(pending.uri);
+    if (pending.original) removeTemporaryPhoto(pending.original);
     setPending(undefined);
   }
 
-  return { busy, saved, pending, captureOrRetry, discard };
+  return { busy, saved, pending, save, discard };
 }
