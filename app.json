@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "Frame",
+    "slug": "camera-app",
+    "version": "0.1.0",
+    "platforms": ["ios"],
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.example.framecamera",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Use the camera to preview and take photos."
+      }
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": false,
+          "savePhotosPermission": "Save the photos you take to your photo library."
+        }
+      ]
+    ]
+  }
+}
