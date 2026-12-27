@@ -1,501 +1,759 @@
 import { usePro } from '../purchases/usePro';
-import { useCallback, useRef, useState, useEffect, type Ref } from 'react';
 import {
-  Alert,
-  AppState,
-  Animated,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-  type ViewProps,
-} from 'react-native';
-import { requireNativeView } from 'expo';
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useSyncExternalStore,
+} from 'react';
+import { AccessibilityInfo, Alert, AppState, Animated, StyleSheet, View } from 'react-native';
+import { CameraPreview, type Engine, type Status } from './CameraPreview';
+import { createCameraValues } from './cameraValues';
 import {
   useCameraDevices,
   useMicrophonePermission,
   useCameraDevice,
+  type CameraDevice,
 } from 'react-native-vision-camera';
 import * as Haptics from 'expo-haptics';
-import * as Picker from 'expo-document-picker';
-import { Shutter } from '@/components/controls/Shutter';
+import { CameraShutterButton } from '@/components/controls/CameraShutterButton';
 import { Action } from '@/components/ui/Action';
 import { AppText } from '@/components/ui/AppText';
-import { Screen } from '@/components/ui/Screen';
 import { usePhotoCapture } from '@/features/capture/usePhotoCapture';
-import { colors } from '@/theme/tokens';
+import { spacing } from '@/theme';
+import { SaveRecovery } from './SaveRecovery';
+import {
+  copy,
+  nativeActivity,
+  recordingReadout,
+  recordingWarning,
+  sessionStatus,
+  suspendedActivity,
+  type CaptureActivity,
+} from './recordingUI';
+import type { Notice } from './RecordingIndicator';
+import { haptics } from '@/utilities/haptics';
+import { CameraZoomControl } from './zoom/CameraZoomControl';
+import { createZoomBridge } from './zoom/zoom';
+import { useCameraFocus } from './focus/useCameraFocus';
+import { createFocusBridge, type FocusSnapshot } from './focus/nativeFocus';
+import { GlassIconButton, GlassToggleButton } from '@/components/glass/GlassButtons';
+import { GlassCapsule } from '@/components/glass/GlassSurfaces';
+import { GlassSegmentedControl } from '@/components/glass/GlassSegmentedControl';
+import { useMotionPreference } from '@/components/glass/useGlassCapabilities';
+import { CameraLayout, CameraToolPanel } from './CameraLayout';
+import { GalleryShortcut } from './GalleryShortcut';
 import { openSettings } from './openSettings';
 import { looks } from '../filters/looks';
-import { Dial } from '@/components/controls/Dial';
+import { cameraLooks, canCaptureLook } from '../filters/catalog';
+import { createLookRequests } from '../filters/reel';
+import { CameraButton } from '@/components/controls/CameraButton';
+import { LookReel } from '../filters/LookReel';
+import { CameraControls, FilmControls, ToolBar, type Section } from './CameraTools';
 
-type Engine = {
-  adjust(key: string, value: number): Promise<void>;
-  record(): Promise<void>;
-  mode(value: string): Promise<void>;
-  snap(): Promise<void>;
-  look(name: string): Promise<void>;
-};
-type Status = {
-  mode?: string;
-  modes?: string[];
-  limits?: Record<string, [number, number, number]>;
-  formats?: string[];
-  torch?: boolean;
-  flash?: boolean;
-  recording?: boolean;
-  ready?: boolean;
-  error?: string;
-  file?: string;
-  original?: string;
-};
-const Thumbnail = requireNativeView<ViewProps & { look: string }>('FrameThumbnail');
-const Preview = requireNativeView<
-  ViewProps & {
-    ref: Ref<Engine>;
-    cameraID: string;
-    running: boolean;
-    settings: Record<string, number>;
-    onStatus: (e: { nativeEvent: Status }) => void;
-  }
->('FrameEngine');
+// All bundled looks are previewable. Entitlements govern capture separately.
+const library = cameraLooks(looks);
+
 export function CameraScreen() {
-  const { panel, pro } = usePro();
+  const access = usePro();
+  const back = useCameraDevice('back');
+  const front = useCameraDevice('front');
+  const devices = useCameraDevices();
+  return <CameraSession {...access} back={back} front={front} devices={devices} />;
+}
+
+function CameraSession({
+  panel,
+  paywall,
+  requestPro,
+  proUntil,
+  pro,
+  back,
+  front,
+  devices,
+}: ReturnType<typeof usePro> & {
+  back: CameraDevice | undefined;
+  front: CameraDevice | undefined;
+  devices: CameraDevice[];
+}) {
   const ref = useRef<Engine>(null);
+  const [values] = useState(createCameraValues);
+  const [requests] = useState(createLookRequests);
+  const deadline = useRef(proUntil);
+  useLayoutEffect(() => {
+    deadline.current = proUntil;
+  }, [proUntil]);
+  const [rollback, setRollback] = useState(0);
   const microphone = useMicrophonePermission();
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<CaptureActivity>({});
+  const lastRecordingID = useRef(0);
+  const [{ ready, failure }, setSession] = useState(() => sessionStatus('idle'));
+  const busy = activity.command !== undefined;
+  const recording = activity.startedAt !== undefined;
+  const [notice, setNotice] = useState<Notice>();
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const dismissNotice = useCallback(() => setNotice(undefined), []);
   const [mode, setMode] = useState('SDR');
   const direct = mode !== 'SDR';
   const setVideoMode = useCallback((key: string) => {
-    setBusy(true);
-    ref.current?.mode(key).catch(() => {
-      setBusy(false);
+    const engine = ref.current;
+    if (!engine || (key !== 'SDR' && deadline.current <= Date.now())) return;
+    setActivity({ command: 'mode' });
+    engine.mode(key).catch(() => {
+      if (ref.current !== engine) return;
+      setActivity((current) => (current.command === 'mode' ? {} : current));
       Alert.alert('Unavailable format');
     });
   }, []);
-  const [recording, setRecording] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    if (!recording) return;
-    const start = Date.now();
-    const interval = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 500);
-    return () => clearInterval(interval);
-  }, [recording]);
+  function authorizeCapture() {
+    if (requests.pending()) return false;
+    const entry = library.resolve(requests.applied());
+    const now = Date.now();
+    if (!canCaptureLook(entry, deadline.current, now, direct)) {
+      requestPro();
+      return false;
+    }
+    // Wait for the free settings to reach the camera on the expiry boundary.
+    return deadline.current === 0 || deadline.current > now;
+  }
   async function record() {
-    if (!ref.current || busy) return;
+    const engine = ref.current;
+    if (
+      !engine ||
+      busy ||
+      (!recording && (!ready || AppState.currentState !== 'active' || !authorizeCapture()))
+    )
+      return;
+    setToolsOpen(false);
+    setNotice(undefined);
+    const id = recording ? activity.recordingID : ++lastRecordingID.current;
+    if (id === undefined) return;
+    const request: CaptureActivity = {
+      recordingID: id,
+      command: recording ? 'stop' : 'start',
+      startedAt: activity.startedAt,
+    };
     try {
       if (!recording && !microphone.hasPermission) {
+        setActivity({ command: 'permission' });
         if (!microphone.canRequestPermission) {
+          setNotice({ message: copy.microphone });
           await openSettings();
+          if (ref.current === engine) setActivity({});
           return;
         }
-        if (!(await microphone.requestPermission())) return;
+        const granted = await microphone.requestPermission();
         // The permission dialog may have suspended the capture session.
-        if (AppState.currentState !== 'active') return;
+        if (ref.current !== engine) return;
+        if (!granted || AppState.currentState !== 'active' || !authorizeCapture()) {
+          setActivity({});
+          if (!granted) setNotice({ message: copy.microphone });
+          return;
+        }
       }
-      setBusy(true);
-      await ref.current.record();
-    } catch {
-      setBusy(false);
-      Alert.alert('Video unavailable');
+      setActivity(request);
+      if (recording) await engine.stopRecording(id);
+      else await engine.startRecording(id, values.mix());
+    } catch (error) {
+      if (ref.current !== engine || id !== lastRecordingID.current) return;
+      // Native already finalized this ID or is finishing it. Its status
+      // events own the readout. Only transport failures should restore Stop.
+      if (recording && (error as { code?: string } | null)?.code === 'RECORD_STOP') return;
+      setActivity((current) =>
+        current === request ||
+        (!recording && (current.recordingID === id || current.command === 'permission'))
+          ? activity
+          : current,
+      );
+      setNotice({
+        message: recording
+          ? copy.stopFailure
+          : error instanceof Error
+            ? recordingWarning(error.message)
+            : copy.failure,
+      });
     }
   }
   const [caps, setCaps] = useState<Status>({});
-  const [effects, setEffects] = useState<Record<string, number>>({});
-  const [filmTool, setFilmTool] = useState('');
+
   const [tool, setTool] = useState('');
   const [flash, setFlash] = useState(false);
   const [torch, setTorch] = useState(false);
-  const range = caps.limits?.[tool];
-  const adjust = useCallback(
-    async (key: string, value: number) => {
-      try {
-        await ref.current?.adjust(key, value);
-        if (key === 'Torch') setTorch(!!value);
-      } catch {
-        Alert.alert('Control unavailable');
-      }
-    },
-    [setTorch],
-  );
-  const back = useCameraDevice('back'),
-    front = useCameraDevice('front');
+
   const [flipped, flip] = useState(false);
   const [lens, setLens] = useState('');
   const selected = flipped ? (front ?? back) : (back ?? front);
-  const lenses = useCameraDevices().filter(
-    (d) =>
-      d.position === selected?.position &&
-      ['wide-angle', 'ultra-wide-angle', 'telephoto'].includes(d.type),
+  const position = selected?.position;
+  const lenses = useMemo(
+    () =>
+      devices.filter(
+        (d) =>
+          d.position === position &&
+          ['wide-angle', 'ultra-wide-angle', 'telephoto'].includes(d.type),
+      ),
+    [devices, position],
   );
   const device = lenses.find((d) => d.id === lens) ?? selected;
+  const zoomBridge = useMemo(() => createZoomBridge(device?.id ?? ''), [device?.id]);
+  const zoom = useSyncExternalStore(zoomBridge.subscribe, zoomBridge.read);
   const [keep, setKeep] = useState(false);
-  const [section, setSection] = useState('Looks');
+  const [section, setSection] = useState<Section>('Looks');
+  const tab = section === 'Film' && !pro ? 'Looks' : section;
+  const reduced = useMotionPreference();
+  const [format, setFormat] = useState('');
+  const formatRequest = useRef(0);
+  const [videoChoice, setVideo] = useState(false);
+  const video = direct || videoChoice;
+  // Retain the current take's readout until its terminal event. Never revive
+  // hidden Pro settings on a later renewal.
+  if (!pro) {
+    if (tool) setTool('');
+    if (section === 'Film') setSection('Looks');
+    if (format && activity.recordingID === undefined) setFormat('');
+  }
+  const [loadingLook, setLoadingLook] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
+  useEffect(() => {
+    if (!loadingLook) return;
+    const timer = setTimeout(() => setShowProgress(true), 180);
+    return () => clearTimeout(timer);
+  }, [loadingLook]);
+  const filmEnabled = useSyncExternalStore(values.subscribe, values.hasEffects);
+  const hasEffects = pro && filmEnabled;
 
   const [active, setActive] = useState(AppState.currentState === 'active');
-  const [ready, setReady] = useState(false);
-
-  const [failure, fail] = useState('');
   const [revision, retry] = useState(0);
+  useLayoutEffect(() => zoomBridge.attach(ref.current), [zoomBridge, revision]);
   const [name, setName] = useState('');
-  const [mix, setMix] = useState(1);
+  const selectedLook = library.resolve(name);
+  const selectedName = selectedLook ? name : '';
   const [compare, setCompare] = useState(false);
   const [opacity] = useState(() => new Animated.Value(1));
   const capture = usePhotoCapture();
-  const locked = recording || busy || capture.busy || !!capture.pending;
+  const { save } = capture;
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => setActive(s === 'active'));
+    if (capture.saved && capture.lastSaved?.endsWith('.mov'))
+      AccessibilityInfo.announceForAccessibility(copy.saved);
+  }, [capture.saved, capture.lastSaved]);
+  const readout = useMemo(
+    () => recordingReadout(activity, video, capture.busy),
+    [activity, video, capture.busy],
+  );
+  const locked = recording || busy || capture.busy || !!capture.pending;
+  const controlsDisabled = !active || !ready || locked;
+  const controlsVersion = useRef(0);
+  const cameraID = device?.id;
+  const focusBridge = useMemo(() => createFocusBridge(cameraID ?? ''), [cameraID]);
+  const requestLock = useCallback(
+    (snapshot: FocusSnapshot, lock: boolean) => {
+      const engine = ref.current;
+      if (!engine || !focusBridge.accepts(snapshot)) return;
+      void engine
+        .focusLock(snapshot.cameraID, snapshot.generation, snapshot.epoch, lock)
+        .catch(() => {
+          if (ref.current === engine && focusBridge.accepts(snapshot))
+            Alert.alert('Control unavailable');
+        });
+    },
+    [focusBridge],
+  );
+  useLayoutEffect(() => {
+    focusBridge.reset();
+    values.resetManual();
+    values.clearCustomExposure();
+  }, [focusBridge, revision, values]);
+  useLayoutEffect(
+    () => () => {
+      controlsVersion.current++;
+      formatRequest.current++;
+    },
+    [device?.id, revision, active],
+  );
+  const adjust = useCallback(
+    async (key: string, value: number) => {
+      const engine = ref.current;
+      const version = controlsVersion.current;
+      const token = focusBridge.generation();
+      if (key !== 'Auto' && key !== 'Torch' && deadline.current <= Date.now()) return false;
+      if (!engine || !cameraID || !token || (key === 'EV' && values.customExposure())) return false;
+      const current = () => version === controlsVersion.current && ref.current === engine;
+      try {
+        const applied = await engine.adjust(cameraID, token, key, value);
+        return current() && applied;
+      } catch {
+        if (current() && (focusBridge.generation() === token || key.includes(' · ')))
+          Alert.alert('Control unavailable');
+        return false;
+      }
+    },
+    [values, cameraID, focusBridge],
+  );
+
+  const selectFormat = useCallback(
+    async (key: string) => {
+      const version = ++formatRequest.current;
+      const ok = await adjust(key, 0);
+      if (ok && version === formatRequest.current) setFormat(key);
+    },
+    [adjust],
+  );
+
+  useEffect(
+    () => () => {
+      requests.cancel();
+      opacity.stopAnimation();
+    },
+    [opacity, requests],
+  );
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') {
+        setCompare(false);
+        setActivity(suspendedActivity);
+      }
+      setActive(s === 'active');
+    });
     return () => sub.remove();
   }, []);
-  const select = useCallback(async (value: string) => {
-    if (!ref.current) return;
-    try {
-      await ref.current.look(value);
-      setName(value);
-      void Haptics.selectionAsync();
-    } catch {
-      Alert.alert('Cannot load look', 'Choose a 17, 33 or 65 point RGB .cube file.');
-    }
-  }, []);
-  async function importLook() {
-    try {
-      const file = await Picker.getDocumentAsync({ copyToCacheDirectory: true });
-      if (!file.canceled && file.assets[0]) await select(file.assets[0].uri);
-    } catch {
-      Alert.alert('Import failed');
-    }
-  }
-  function status(s: Status) {
-    if (s.mode) {
-      setMode(s.mode);
-      setBusy(false);
-    }
-    if (s.recording) {
-      setElapsed(0);
-      setRecording(true);
-      setBusy(false);
-    }
-    if (s.error || s.file) setRecording(false);
-    if (s.ready) {
-      setReady(true);
-      setCaps(s);
-      setTool('');
-    }
-    if (s.error) {
-      setBusy(false);
-      if (!ready) fail(s.error);
-      else Alert.alert(s.error);
-    }
-    if (s.file) {
-      setBusy(false);
-      void capture.save(s.file, s.original);
-    }
-  }
+  const select = useCallback(
+    async (value: string) => {
+      const engine = ref.current;
+      const entry = library.resolve(value);
+      if (!engine || !entry) return;
+      setLoadingLook(true);
+      haptics.selection();
+      const result = await requests.select(engine, value, entry.resource);
+      if (!result || ref.current !== engine) return;
+      setLoadingLook(false);
+      setShowProgress(false);
+      if (result.applied !== undefined && library.resolve(result.applied)) {
+        setName(result.applied);
+      }
+      if (result.failed) {
+        setRollback((n) => n + 1);
+        Alert.alert(
+          'Cannot load look',
+          'This look is unavailable. Try again or choose another look.',
+        );
+      }
+    },
+    [requests],
+  );
+  useLayoutEffect(() => {
+    if (pro) return;
+    controlsVersion.current++;
+    formatRequest.current++;
+    values.resetFilm();
+    values.resetManual();
+    values.clearCustomExposure();
+  }, [pro, values]);
+  const status = useCallback(
+    ({ nativeEvent: s }: { nativeEvent: Status }) => {
+      if (s.focus) {
+        focusBridge.receive(s.focus);
+        return;
+      }
+      if (s.controls) {
+        if (!focusBridge.accepts(s.controls)) return;
+        const { applied, custom, bias, torch } = s.controls;
+        values.reconcile(applied, custom);
+        setTorch(torch);
+        if (bias.length === 3)
+          setCaps((previous) => {
+            const ev = previous.limits?.EV;
+            if (ev && ev[0] === bias[0] && ev[1] === bias[1]) return previous;
+            return { ...previous, limits: { ...previous.limits, EV: [...bias] } };
+          });
+        return;
+      }
+      const received = performance.now();
+      setActivity((current) => nativeActivity(current, s, received));
+      if (s.mode) {
+        setMode(s.mode);
+      }
+      if (s.sessionState) {
+        if (s.sessionState === 'running') focusBridge.reset(s.cameraID, s.generation);
+        else focusBridge.reset();
+        setSession(sessionStatus(s.sessionState, s.sessionError));
+      }
+      if (s.configured) {
+        setCaps(s);
+        // A deferred downgrade can finish after access has already renewed.
+        if (s.selectedFormat !== undefined) setFormat(s.selectedFormat);
+        setTool('');
+      }
+      if (s.error && (s.recordingID === undefined || s.recordingID === lastRecordingID.current)) {
+        if (video) setNotice({ message: recordingWarning(s.error) });
+        else Alert.alert(s.error);
+      }
+      if (s.file) {
+        void save(s.file, s.original);
+      }
+    },
+    [save, values, focusBridge, video],
+  );
   async function shoot() {
-    if (!ref.current || locked) return;
-    setBusy(true);
-    opacity.setValue(0.35);
+    const engine = ref.current;
+    if (!engine || !ready || locked || !authorizeCapture()) return;
+    setActivity({ command: 'photo' });
+    opacity.setValue(reduced ? 1 : 0.35);
     Animated.timing(opacity, { toValue: 1, duration: 180, useNativeDriver: true }).start();
     try {
-      await ref.current.snap();
+      await engine.snap(values.mix());
     } catch {
-      setBusy(false);
+      if (ref.current !== engine) return;
+      setActivity((current) => (current.command === 'photo' ? {} : current));
       Alert.alert('Capture failed');
     }
   }
-  return (
-    <Screen>
-      <Modal visible={!!capture.pending} animationType="slide">
-        <Screen>
-          <ScrollView contentContainerStyle={styles.message}>
-            <AppText variant="body">
-              Media not saved. Allow adding photos and check storage.
-            </AppText>
-            <Action label="Settings" onPress={openSettings} />
-            <Action
-              label="Retry save"
-              disabled={capture.busy}
-              onPress={() => void capture.save()}
-            />
-            <Action label="Discard" disabled={capture.busy} onPress={capture.discard} />
-          </ScrollView>
-        </Screen>
-      </Modal>
-      <Animated.View style={{ flex: 1, opacity }}>
-        {device && (
-          <Preview
-            ref={ref}
-            key={revision}
-            style={StyleSheet.absoluteFill}
-            cameraID={device.id}
-            running={active && !capture.pending}
-            settings={{
-              ...(pro ? effects : {}),
-              flash: Number(flash),
-              keep: Number(keep),
-              mix: pro || looks.slice(0, 2).includes(name) ? mix : 0,
-              compare: Number(compare),
-            }}
-            onStatus={(e) => status(e.nativeEvent)}
+  const panelOpen = toolsOpen && !direct && !recording && ready;
+  const showTools = ready && !direct;
+  const blocked = controlsDisabled || compare;
+  const recordingZoom =
+    recording && !busy && active && ready && !direct && !!zoom?.capabilities.duringRecording;
+  const panelDisabled = blocked || !panelOpen;
+  const focus = useCameraFocus(
+    focusBridge,
+    requestLock,
+    caps,
+    active &&
+      ready &&
+      !direct &&
+      !busy &&
+      !compare &&
+      !capture.busy &&
+      !capture.pending &&
+      !failure,
+    video,
+    recording,
+    pro,
+    values,
+    adjust,
+  );
+  const dismissTools = useCallback(() => setToolsOpen(false), []);
+  const toggleSettings = useCallback(() => {
+    if (!panelOpen) setSection('Camera');
+    setToolsOpen(!panelOpen);
+  }, [panelOpen]);
+  const onTorch = useCallback(
+    (next: boolean) => {
+      void adjust('Torch', Number(next));
+    },
+    [adjust],
+  );
+  const chooseLens = useCallback(
+    (id: string) => {
+      if (blocked || id === device?.id) return;
+      setFormat('');
+      setSession(sessionStatus('idle'));
+      setTorch(false);
+      setFlash(false);
+      setLens(id);
+      haptics.selection();
+    },
+    [blocked, device?.id],
+  );
+  const physical = useMemo(
+    () => ({ lenses, selected: device?.id, disabled: blocked, choose: chooseLens }),
+    [lenses, device?.id, blocked, chooseLens],
+  );
+  const toolbar = (
+    <ToolBar
+      section={tab}
+      pro={pro}
+      switchTo={setSection}
+      action={
+        tab === 'Camera' ? (
+          <CameraButton
+            label="Reset to automatic"
+            title="Auto"
+            onPress={() => void adjust('Auto', 0)}
           />
-        )}
-        {(!device || failure !== '') && (
-          <View style={styles.message}>
-            <AppText variant="body">{failure || 'Finding camera…'}</AppText>
-            {failure !== '' && (
-              <Action
-                label="Retry"
+        ) : tab === 'Film' ? (
+          <CameraButton
+            icon="arrow.counterclockwise"
+            label="Reset film effects"
+            disabled={!hasEffects}
+            onPress={values.resetFilm}
+          />
+        ) : pro ? null : (
+          panel
+        )
+      }
+    />
+  );
+  return (
+    <>
+      {paywall}
+      <SaveRecovery
+        reason={capture.pending?.reason}
+        busy={capture.busy}
+        settings={openSettings}
+        retry={capture.retry}
+        discard={capture.discard}
+      />
+      <CameraLayout
+        focus={focus}
+        recordingZoom={recordingZoom}
+        preview={
+          <>
+            <Animated.View style={[StyleSheet.absoluteFill, { opacity }]}>
+              {device && (
+                <CameraPreview
+                  key={revision}
+                  engine={ref}
+                  cameraID={device.id}
+                  running={active && !capture.pending}
+                  values={values}
+                  pro={pro}
+                  proUntil={proUntil}
+                  flash={flash}
+                  keep={keep}
+                  compare={compare}
+                  onStatus={status}
+                  onZoom={zoomBridge.receive}
+                />
+              )}
+            </Animated.View>
+            {(!device || failure !== '') && (
+              <View style={styles.message}>
+                <AppText variant="body">{failure || 'Finding camera…'}</AppText>
+                {failure !== '' && (
+                  <Action
+                    label="Retry"
+                    disabled={activity.recordingID !== undefined || activity.command === 'photo'}
+                    onPress={() => {
+                      requests.cancel();
+                      setLoadingLook(false);
+                      setShowProgress(false);
+                      setFormat('');
+                      retry(revision + 1);
+                      setActivity({});
+                      setMode('SDR');
+                      setTorch(false);
+                      setCaps({});
+                      setName('');
+                      setSession(sessionStatus('idle'));
+                    }}
+                  />
+                )}
+              </View>
+            )}
+          </>
+        }
+        topControls={{
+          ready,
+          readout,
+          notice: active && !capture.pending ? notice : undefined,
+          dismissNotice,
+          flash,
+          torch,
+          video,
+          mode,
+          caps,
+          pro,
+          format,
+          values,
+          compare,
+          disabled: blocked,
+          loading: showProgress,
+          saved: capture.saved,
+          look: selectedLook?.title ?? '',
+          onFlash: setFlash,
+          onTorch,
+          toggleSettings,
+          selectFormat,
+          setVideoMode,
+        }}
+        looks={
+          showTools && (
+            <GlassToggleButton
+              symbol="camera.filters"
+              accessibilityLabel="Looks and filters"
+              selected={panelOpen && tab === 'Looks'}
+              disabled={blocked}
+              onValueChange={(open) => {
+                setSection('Looks');
+                setToolsOpen(open);
+              }}
+            />
+          )
+        }
+        compare={
+          showTools &&
+          !!(selectedName || hasEffects) && (
+            <CompareControl selected={compare} disabled={controlsDisabled} change={setCompare} />
+          )
+        }
+        lenses={
+          showTools &&
+          (zoom ? (
+            <CameraZoomControl
+              source={zoom}
+              physical={physical}
+              recording={recording}
+              disabled={recording ? !recordingZoom : blocked}
+            />
+          ) : (
+            <CameraZoomControl {...physical} />
+          ))
+        }
+        mode={
+          direct ? (
+            <GlassCapsule>
+              <CameraButton
+                icon="chevron.left"
+                label="Return to SDR camera"
+                title="Back to SDR"
+                disabled={blocked}
                 onPress={() => {
-                  retry(revision + 1);
-                  fail('');
-                  setName('');
+                  if (!blocked) setVideoMode('SDR');
                 }}
               />
-            )}
-          </View>
-        )}
-        {recording && (
-          <AppText variant="action" style={styles.toast} tone="accent">
-            REC {String(Math.floor(elapsed / 60)).padStart(2, '0')}:
-            {String(elapsed % 60).padStart(2, '0')}
-          </AppText>
-        )}
-        {capture.saved && (
-          <AppText variant="action" style={styles.toast}>
-            Saved to Photos
-          </AppText>
-        )}
-      </Animated.View>
-      {direct && (
-        <View style={styles.row}>
-          <AppText variant="action">{mode} video</AppText>
-          {!locked && <Action label="Back to SDR" onPress={() => setVideoMode('SDR')} />}
-        </View>
-      )}
-      {!direct && !locked && (
-        <View style={[styles.row, { flexWrap: 'wrap', gap: 6, paddingHorizontal: 8 }]}>
-          {['Looks', 'Camera', ...(pro ? ['Film'] : [])].map((k) => (
-            <Pressable
-              key={k}
-              accessibilityRole="button"
-              style={styles.item}
+            </GlassCapsule>
+          ) : (
+            <View
+              pointerEvents={blocked ? 'box-only' : 'auto'}
+              accessibilityElementsHidden={blocked}
+            >
+              <GlassSegmentedControl
+                options={modes}
+                value={video ? 'video' : 'photo'}
+                accessibilityLabel="Capture mode"
+                onValueChange={(next) => {
+                  if (blocked) return;
+                  setVideo(next === 'video');
+                  void Haptics.selectionAsync();
+                }}
+              />
+            </View>
+          )
+        }
+        gallery={
+          <GalleryShortcut
+            uri={capture.thumbnail}
+            lastSaved={capture.lastSaved}
+            disabled={locked || compare}
+          />
+        }
+        shutter={
+          <CameraShutterButton
+            video={video}
+            recording={recording}
+            reduced={reduced}
+            busy={busy || (!recording && (capture.busy || showProgress))}
+            disabled={
+              !active || (!recording && (!ready || compare || loadingLook || !!capture.pending))
+            }
+            onPress={recording || video ? record : shoot}
+          />
+        }
+        flip={
+          !direct &&
+          front &&
+          back && (
+            <GlassIconButton
+              accessibilityLabel={flipped ? 'Switch to rear camera' : 'Switch to front camera'}
+              symbol="arrow.triangle.2.circlepath.camera"
+              disabled={blocked}
               onPress={() => {
-                setSection(k);
+                setFormat('');
+                setSession(sessionStatus('idle'));
+                setLens('');
+                setFlash(false);
+                setTorch(false);
+                flip(!flipped);
                 void Haptics.selectionAsync();
               }}
-            >
-              <AppText variant="action" tone={section === k ? 'accent' : 'secondary'}>
-                {k}
-              </AppText>
-            </Pressable>
-          ))}
-          {panel}
-        </View>
-      )}
-      {!direct && !locked && (
-        <ScrollView
-          style={{ maxHeight: '28%', flexGrow: 0 }}
-          contentContainerStyle={{ gap: 8, paddingVertical: 8 }}
-        >
-          {section === 'Looks' && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.row}
-            >
-              {['', ...(pro ? looks : looks.slice(0, 2))].map((x) => (
-                <Pressable
-                  key={x}
-                  disabled={locked}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: x === name }}
-                  style={[styles.item, { alignItems: 'center', gap: 6 }]}
-                  onPress={() => void select(x)}
-                >
-                  <Thumbnail
-                    look={x}
-                    pointerEvents="none"
-                    style={{
-                      height: 52,
-                      width: 76,
-                      borderRadius: 9,
-                      overflow: 'hidden',
-                      borderWidth: x === name ? 2 : 0,
-                      borderColor: colors.accent,
-                    }}
-                  />
-                  <AppText variant="action" tone={x === name ? 'accent' : 'secondary'}>
-                    {x || 'Original'}
-                  </AppText>
-                </Pressable>
-              ))}
-              {pro && (
-                <Action
-                  label={name.startsWith('file:') ? 'Imported · Replace' : 'Import'}
-                  onPress={importLook}
-                  disabled={locked}
-                />
-              )}
-            </ScrollView>
-          )}
-          {section === 'Looks' && name !== '' && (
-            <Dial label="Intensity" value={mix} min={0} max={1} change={setMix} />
-          )}
-          {section === 'Camera' && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.row}
-            >
-              {pro &&
-                caps.modes?.map((k) => (
-                  <Action key={k} label={k + ' video'} onPress={() => setVideoMode(k)} />
-                ))}
-              {lenses.length > 1 &&
-                lenses.map((d) => (
-                  <Action
-                    key={d.id}
-                    label={d.type}
-                    disabled={d.id === device?.id}
-                    onPress={() => {
-                      setReady(false);
-                      setTorch(false);
-                      setFlash(false);
-                      setLens(d.id);
-                    }}
-                  />
-                ))}
-              <Action
-                label={keep ? 'Keep original on' : 'Keep original'}
-                onPress={() => setKeep(!keep)}
-              />
-              {caps.flash && (
-                <Action label={flash ? 'Flash on' : 'Flash off'} onPress={() => setFlash(!flash)} />
-              )}
-              {caps.torch && (
-                <Action
-                  label={torch ? 'Torch on' : 'Torch off'}
-                  onPress={() => void adjust('Torch', Number(!torch))}
-                />
-              )}
-              <Action label="Auto" onPress={() => void adjust('Auto', 0)} />
-              {pro &&
-                Object.keys(caps.limits ?? {}).map((k) => (
-                  <Action key={k} label={k} onPress={() => setTool(k)} />
-                ))}
-              {pro &&
-                caps.formats?.map((k) => (
-                  <Action key={k} label={k} onPress={() => void adjust(k, 0)} />
-                ))}
-            </ScrollView>
-          )}
-          {section === 'Film' && pro && !locked && (
-            <ScrollView
-              horizontal
-              contentContainerStyle={styles.row}
-              showsHorizontalScrollIndicator={false}
-            >
-              {[
-                'Grain',
-                'Halation',
-                'Bloom',
-                'Vignette',
-                'Roll-off',
-                'Shadows',
-                'Temperature',
-                'Contrast',
-                'Saturation',
-                'Fade',
-              ].map((k) => (
-                <Action key={k} label={k} onPress={() => setFilmTool(k === filmTool ? '' : k)} />
-              ))}
-              <Action
-                label="Reset film"
-                onPress={() => {
-                  setFilmTool('');
-                  setEffects({});
-                }}
-              />
-            </ScrollView>
-          )}
-          {section === 'Film' && pro && filmTool && !locked && (
-            <Dial
-              label={filmTool}
-              value={effects[filmTool] ?? 0}
-              min={['Shadows', 'Temperature', 'Contrast', 'Saturation'].includes(filmTool) ? -1 : 0}
-              max={1}
-              change={(v) => setEffects({ ...effects, [filmTool]: v })}
             />
-          )}
-          {section === 'Camera' && pro && range && !locked && range[1] > range[0] && (
-            <Dial
-              label={tool}
-              min={range[0]}
-              max={range[1]}
-              value={range[2]}
-              change={(v) => {
-                setCaps({ ...caps, limits: { ...caps.limits, [tool]: [range[0], range[1], v] } });
-                void adjust(tool, v);
-              }}
-            />
-          )}
-        </ScrollView>
-      )}
-      <View
-        style={[styles.row, { flexWrap: 'wrap', paddingBottom: 8, gap: 6, paddingHorizontal: 6 }]}
+          )
+        }
+        panelOpen={panelOpen}
+        panelDisabled={blocked}
+        dismiss={dismissTools}
       >
-        {!direct && (
-          <Pressable
-            accessibilityRole="button"
-            disabled={locked}
-            style={styles.item}
-            onPressIn={() => setCompare(true)}
-            onPressOut={() => setCompare(false)}
+        {tab === 'Looks' ? (
+          <LookReel
+            name={selectedName}
+            library={library}
+            rollback={rollback}
+            loading={loadingLook}
+            pro={pro}
+            values={values}
+            reduced={reduced}
+            disabled={panelDisabled}
+            onSelect={select}
           >
-            <AppText variant="body">Before</AppText>
-          </Pressable>
-        )}
-        <Action
-          label={recording ? 'Stop' : 'Video'}
-          onPress={record}
-          disabled={busy || !active || !ready || capture.busy || compare}
-        />
-        {!direct && (
-          <Shutter
-            disabled={!ready || !active || locked || compare}
-            busy={busy || capture.busy}
-            onPress={shoot}
-          />
-        )}
-        {!direct && front && back ? (
-          <Action
-            label="Flip"
-            disabled={locked || !ready}
-            onPress={() => {
-              setReady(false);
-              setLens('');
-              setFlash(false);
-              setTorch(false);
-              flip(!flipped);
-              void Haptics.selectionAsync();
-            }}
-          />
+            {toolbar}
+          </LookReel>
         ) : (
-          <View style={{ width: 60 }} />
+          <CameraToolPanel>
+            {toolbar}
+            {tab === 'Film' ? (
+              <FilmControls values={values} disabled={panelDisabled} />
+            ) : (
+              <CameraControls
+                key={device?.id}
+                caps={caps}
+                pro={pro}
+                panel={panel}
+                setVideoMode={setVideoMode}
+                format={format}
+                selectFormat={selectFormat}
+                keep={keep}
+                toggleKeep={() => setKeep(!keep)}
+                torch={torch}
+                adjust={adjust}
+                tool={tool}
+                choose={setTool}
+                values={values}
+                disabled={panelDisabled}
+              />
+            )}
+          </CameraToolPanel>
         )}
-      </View>
-    </Screen>
+      </CameraLayout>
+    </>
   );
 }
+const modes = [
+  { value: 'photo', label: 'PHOTO' },
+  { value: 'video', label: 'VIDEO' },
+];
+// Rotation can move the control to another row before Pressable releases it.
+function CompareControl({
+  selected,
+  disabled,
+  change,
+}: {
+  selected: boolean;
+  disabled: boolean;
+  change: (value: boolean) => void;
+}) {
+  useEffect(() => () => change(false), [change]);
+  return (
+    <GlassCapsule style={styles.iconCapsule}>
+      <CameraButton
+        icon="circle.lefthalf.filled"
+        label="Hold to compare with original"
+        selected={selected}
+        disabled={disabled}
+        onPressIn={() => change(true)}
+        onPressOut={() => change(false)}
+      />
+    </GlassCapsule>
+  );
+}
+
 const styles = StyleSheet.create({
-  message: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 16 },
-  row: {
-    flexDirection: 'row',
+  iconCapsule: { paddingHorizontal: 0 },
+  message: {
+    flexGrow: 1,
+    justifyContent: 'center',
     alignItems: 'center',
-    justifyContent: 'space-around',
-    gap: 12,
-    paddingHorizontal: 16,
+    padding: spacing[24],
+    gap: spacing[16],
   },
-  item: { minHeight: 44, minWidth: 44, justifyContent: 'center' },
-  toast: { alignSelf: 'center', backgroundColor: colors.background, padding: 12, borderRadius: 20 },
 });

@@ -1,0 +1,462 @@
+{
+  "collections": [
+    {
+      "id": "soft-portrait",
+      "name": "Soft Portrait"
+    },
+    {
+      "id": "cinema",
+      "name": "Cinema"
+    },
+    {
+      "id": "golden-hour",
+      "name": "Golden Hour"
+    },
+    {
+      "id": "chrome",
+      "name": "Chrome"
+    },
+    {
+      "id": "tokyo-night",
+      "name": "Tokyo Night"
+    },
+    {
+      "id": "noir",
+      "name": "Noir"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "soft-portrait-a",
+      "collectionId": "soft-portrait",
+      "displayName": "Soft Portrait A - Natural",
+      "sortOrder": 1,
+      "access": "free",
+      "sha256": "dd251818a735053e802ed9af46b1d4ae3b6c2893b2943de09cadff3a3897c7ee",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-soft-portrait-a-v1-dd251818a735053e.cube"
+    },
+    {
+      "id": "soft-portrait-b",
+      "collectionId": "soft-portrait",
+      "displayName": "Soft Portrait B - Cream",
+      "sortOrder": 2,
+      "access": "premium",
+      "sha256": "b90961dbb8c9006d3cf9f1f0fab1399bc1569903f20dd74c6a2061f4a8eff8c9",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-soft-portrait-b-v1-b90961dbb8c9006d.cube"
+    },
+    {
+      "id": "soft-portrait-c",
+      "collectionId": "soft-portrait",
+      "displayName": "Soft Portrait C - Editorial",
+      "sortOrder": 3,
+      "access": "premium",
+      "sha256": "edf5615fa0fb324d4c336372ddbbbe813848c99a7db62aee54a4463bd7335b61",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-soft-portrait-c-v1-edf5615fa0fb324d.cube"
+    },
+    {
+      "id": "soft-portrait-d",
+      "collectionId": "soft-portrait",
+      "displayName": "Soft Portrait D - Rich Natural",
+      "sortOrder": 4,
+      "access": "premium",
+      "sha256": "1f3043bff6eb104e3dcecda442946034e452b842a85f4b7ca2958745930daf56",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-soft-portrait-d-v1-1f3043bff6eb104e.cube"
+    },
+    {
+      "id": "soft-portrait-e",
+      "collectionId": "soft-portrait",
+      "displayName": "Soft Portrait E - Premium Portrait",
+      "sortOrder": 5,
+      "access": "premium",
+      "sha256": "d48776cceb3eea69bf027b84504149995694abf851a7218439b789a393b60ac6",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-soft-portrait-e-v1-d48776cceb3eea69.cube"
+    },
+    {
+      "id": "soft-portrait-f",
+      "collectionId": "soft-portrait",
+      "displayName": "Soft Portrait F - Vivid Editorial",
+      "sortOrder": 6,
+      "access": "premium",
+      "sha256": "21379e3186664a1af31cf910da6ebdb9d918c2423dc058e28152d7053a147c56",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-soft-portrait-f-v1-21379e3186664a1a.cube"
+    },
+    {
+      "id": "cinema-35",
+      "collectionId": "cinema",
+      "displayName": "Cinema 35",
+      "sortOrder": 7,
+      "access": "free",
+      "sha256": "baefec7fd1808f318cffc4ad70e78189f8c29c5a4976fbd727f1c8012a10135f",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cinema-35-v1-baefec7fd1808f31.cube"
+    },
+    {
+      "id": "cinema-teal",
+      "collectionId": "cinema",
+      "displayName": "Cinema Teal",
+      "sortOrder": 8,
+      "access": "premium",
+      "sha256": "d4f9e90945159504e0f4ec93665fd3390caf1e4060b180629465a36aecef34a7",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cinema-teal-v1-d4f9e90945159504.cube"
+    },
+    {
+      "id": "cinema-noir",
+      "collectionId": "cinema",
+      "displayName": "Cinema Noir",
+      "sortOrder": 9,
+      "access": "premium",
+      "sha256": "f919970ec73b134650d4a8582deaa0613504a59e3ade71ddefba971e90946d07",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cinema-noir-v1-f919970ec73b1346.cube"
+    },
+    {
+      "id": "cinema-gold",
+      "collectionId": "cinema",
+      "displayName": "Cinema Gold",
+      "sortOrder": 10,
+      "access": "premium",
+      "sha256": "cf0e238adc0768839ff043b0e72a7a4bfc63ed6ecb40663e79158f32cc59e803",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cinema-gold-v1-cf0e238adc076883.cube"
+    },
+    {
+      "id": "cinema-night",
+      "collectionId": "cinema",
+      "displayName": "Cinema Night",
+      "sortOrder": 11,
+      "access": "premium",
+      "sha256": "bcfbccd1fae45ee7e3e1a969723a957978b62b65e2bb122f74b424138a7299e7",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cinema-night-v1-bcfbccd1fae45ee7.cube"
+    },
+    {
+      "id": "cinema-vintage",
+      "collectionId": "cinema",
+      "displayName": "Cinema Vintage",
+      "sortOrder": 12,
+      "access": "premium",
+      "sha256": "464c737dc073b6be342a286d35a29cf11041f0b84144e395709c3b595601a3ce",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cinema-vintage-v1-464c737dc073b6be.cube"
+    },
+    {
+      "id": "golden-hour",
+      "collectionId": "golden-hour",
+      "displayName": "Golden Hour",
+      "sortOrder": 13,
+      "access": "free",
+      "sha256": "7c8aa577fedf44c472cdc3b1c979d985586b6d71ad20dc591d5e599022637a3e",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-golden-hour-v1-7c8aa577fedf44c4.cube"
+    },
+    {
+      "id": "honey",
+      "collectionId": "golden-hour",
+      "displayName": "Honey",
+      "sortOrder": 14,
+      "access": "premium",
+      "sha256": "551e4b612338cdb66127ada025cdf7377255d27c5dd0683fb8a52ade7e1ddae0",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-honey-v1-551e4b612338cdb6.cube"
+    },
+    {
+      "id": "summer-98",
+      "collectionId": "golden-hour",
+      "displayName": "Summer 98",
+      "sortOrder": 15,
+      "access": "premium",
+      "sha256": "b0ebee54c1ab63c9845ee896dfee915e2fc1eff49ce2b0ff1d0df4030a50dd2b",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-summer-98-v1-b0ebee54c1ab63c9.cube"
+    },
+    {
+      "id": "amalfi",
+      "collectionId": "golden-hour",
+      "displayName": "Amalfi",
+      "sortOrder": 16,
+      "access": "premium",
+      "sha256": "8e531512be23ef6497cec495dfcf4445dfd06f1c59373d338fd45c8e86c19d58",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-amalfi-v1-8e531512be23ef64.cube"
+    },
+    {
+      "id": "sunset-glow",
+      "collectionId": "golden-hour",
+      "displayName": "Sunset Glow",
+      "sortOrder": 17,
+      "access": "premium",
+      "sha256": "33293e36547e20a38b6ccafbb07bc2cbdb97d9fb332fa73922d5420d0becb11b",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-sunset-glow-v1-33293e36547e20a3.cube"
+    },
+    {
+      "id": "desert-gold",
+      "collectionId": "golden-hour",
+      "displayName": "Desert Gold",
+      "sortOrder": 18,
+      "access": "premium",
+      "sha256": "eed91ce1d1f78cd2a7333938ea6b7b27026eb09faaf9f0a8b25bdabf1f748279",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-desert-gold-v1-eed91ce1d1f78cd2.cube"
+    },
+    {
+      "id": "chrome-classic",
+      "collectionId": "chrome",
+      "displayName": "Chrome Classic",
+      "sortOrder": 19,
+      "access": "free",
+      "sha256": "4f39fad7fb44a8b8e29febf41243d64a3fa41951bd750a714080be46fb739526",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-chrome-classic-v1-4f39fad7fb44a8b8.cube"
+    },
+    {
+      "id": "chrome-vivid",
+      "collectionId": "chrome",
+      "displayName": "Chrome Vivid",
+      "sortOrder": 20,
+      "access": "premium",
+      "sha256": "dbee9abdc0361cfa6256f34753f12290c46c4da4c9b3eda3d109184b7de7ea1e",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-chrome-vivid-v1-dbee9abdc0361cfa.cube"
+    },
+    {
+      "id": "chrome-deep",
+      "collectionId": "chrome",
+      "displayName": "Chrome Deep",
+      "sortOrder": 21,
+      "access": "premium",
+      "sha256": "fd823502840637912e1073d9a874f47560e159007bd517e9cd845c13fe71c5d3",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-chrome-deep-v1-fd82350284063791.cube"
+    },
+    {
+      "id": "chrome-street",
+      "collectionId": "chrome",
+      "displayName": "Chrome Street",
+      "sortOrder": 22,
+      "access": "premium",
+      "sha256": "145eea99fc567205b44d1c850782105a254507d04754617c852034f50260b2d9",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-chrome-street-v1-145eea99fc567205.cube"
+    },
+    {
+      "id": "chrome-pacific",
+      "collectionId": "chrome",
+      "displayName": "Chrome Pacific",
+      "sortOrder": 23,
+      "access": "premium",
+      "sha256": "ff9ef10685426bc37abac85087080fc6d62b709b83dc9a9f3915146def3923f4",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-chrome-pacific-v1-ff9ef10685426bc3.cube"
+    },
+    {
+      "id": "chrome-editorial",
+      "collectionId": "chrome",
+      "displayName": "Chrome Editorial",
+      "sortOrder": 24,
+      "access": "premium",
+      "sha256": "d0e5ae31ecf50c1eb19c276728762ad37b8fc9c6dde8c986ce90aa392a32b6aa",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-chrome-editorial-v1-d0e5ae31ecf50c1e.cube"
+    },
+    {
+      "id": "tokyo-night",
+      "collectionId": "tokyo-night",
+      "displayName": "Tokyo Night",
+      "sortOrder": 25,
+      "access": "free",
+      "sha256": "9d72f4302c6aa933ea06614351665bead820b0ade7427810681123b2efd40fff",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-tokyo-night-v1-9d72f4302c6aa933.cube"
+    },
+    {
+      "id": "cyberpunk",
+      "collectionId": "tokyo-night",
+      "displayName": "Cyberpunk",
+      "sortOrder": 26,
+      "access": "premium",
+      "sha256": "afd8dbb80ed73079d883ec7805ff77502039b1c15354171e28952753bc2d8c40",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-cyberpunk-v1-afd8dbb80ed73079.cube"
+    },
+    {
+      "id": "shibuya",
+      "collectionId": "tokyo-night",
+      "displayName": "Shibuya",
+      "sortOrder": 27,
+      "access": "premium",
+      "sha256": "a966622c8d664244af45e2697a3dc3c464fa4886e44e82596839bd7c56d2fa24",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-shibuya-v1-a966622c8d664244.cube"
+    },
+    {
+      "id": "midnight-blue",
+      "collectionId": "tokyo-night",
+      "displayName": "Midnight Blue",
+      "sortOrder": 28,
+      "access": "premium",
+      "sha256": "db150a04e0574c8145d2fa5dfed656bc446b9489a4260140e9c0abbec4008a04",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-midnight-blue-v1-db150a04e0574c81.cube"
+    },
+    {
+      "id": "rainy-tokyo",
+      "collectionId": "tokyo-night",
+      "displayName": "Rainy Tokyo",
+      "sortOrder": 29,
+      "access": "premium",
+      "sha256": "b09575a8696602c05ba43bd36f8965cd43c0d336daa303ae1cebc73a9390240e",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-rainy-tokyo-v1-b09575a8696602c0.cube"
+    },
+    {
+      "id": "neon-rouge",
+      "collectionId": "tokyo-night",
+      "displayName": "Neon Rouge",
+      "sortOrder": 30,
+      "access": "premium",
+      "sha256": "52deccc6ee69f673a59b85227697b403169b7bfe78e7a5b82658c4e2b9b0e7ee",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-neon-rouge-v1-52deccc6ee69f673.cube"
+    },
+    {
+      "id": "noir-classic",
+      "collectionId": "noir",
+      "displayName": "Noir Classic",
+      "sortOrder": 31,
+      "access": "free",
+      "sha256": "ea283175f43f027df3e19843f0f0f8f440e9ee3f139a52c13c24159aa4737755",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-noir-classic-v1-ea283175f43f027d.cube"
+    },
+    {
+      "id": "noir-contrast",
+      "collectionId": "noir",
+      "displayName": "Noir Contrast",
+      "sortOrder": 32,
+      "access": "premium",
+      "sha256": "439c46fe2742ba03ae577a4ccc8fc8c88939aca467afdc14be8e956940dba6b7",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-noir-contrast-v1-439c46fe2742ba03.cube"
+    },
+    {
+      "id": "noir-portrait",
+      "collectionId": "noir",
+      "displayName": "Noir Portrait",
+      "sortOrder": 33,
+      "access": "premium",
+      "sha256": "28e780effe60aa2670774ae3a56f1fcc614c04f58dde1e157792e1fdb338554b",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-noir-portrait-v1-28e780effe60aa26.cube"
+    },
+    {
+      "id": "noir-silver",
+      "collectionId": "noir",
+      "displayName": "Noir Silver",
+      "sortOrder": 34,
+      "access": "premium",
+      "sha256": "856b706208f474082e9fd952223455b92cb55c2c169b814777b21a00a2875b52",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-noir-silver-v1-856b706208f47408.cube"
+    },
+    {
+      "id": "noir-street",
+      "collectionId": "noir",
+      "displayName": "Noir Street",
+      "sortOrder": 35,
+      "access": "premium",
+      "sha256": "6f58a33eebff70026205e8ec3026c6c1df42c0276e858569ee2b73909b8c772e",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-noir-street-v1-6f58a33eebff7002.cube"
+    },
+    {
+      "id": "noir-1975",
+      "collectionId": "noir",
+      "displayName": "Noir 1975",
+      "sortOrder": 36,
+      "access": "premium",
+      "sha256": "2e107c123ca43f41cc28b59e686d5a72dac8655a099b39d149aec32ab9d57fe0",
+      "recipeVersion": 1,
+      "dimension": 33,
+      "inputColorSpace": "encoded SDR sRGB",
+      "resourceFilename": "frame-noir-1975-v1-2e107c123ca43f41.cube"
+    }
+  ]
+}

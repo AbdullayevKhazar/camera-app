@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import ts from 'typescript';
-import { access } from '../src/features/purchases/access.ts';
+import { access, productLabel, proEntitlement } from '../src/features/purchases/access.ts';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -54,6 +54,7 @@ test('the real Pro hook requires native approval or RevenueCat access', async ()
         }),
       },
       './access': {
+        proEntitlement,
         access: (...args) =>
           paid
             ? access('', '', Date.now(), { isActive: true, expirationDate: null })
@@ -61,15 +62,49 @@ test('the real Pro hook requires native approval or RevenueCat access', async ()
       },
     };
     const api = {};
-    new Function('exports', 'require', 'process', js)(api, (k) => modules[k] ?? {}, { env: {} });
+    new Function('exports', 'require', 'process', '__DEV__', js)(
+      api,
+      (k) => modules[k] ?? {},
+      { env: { EXPO_PUBLIC_REVENUECAT_TEST_KEY: 'test_debug_only' } },
+      false,
+    );
     assert.equal(api.usePro().pro, paid);
     const cleanup = effects[0]();
     await Promise.resolve();
     index = 0;
-    assert.equal(api.usePro().pro, expected);
+    const reconciled = api.usePro();
+    assert.equal(reconciled.pro, expected);
+    assert.equal(reconciled.proUntil, expected ? Number.MAX_SAFE_INTEGER : 0);
     cleanup();
   }
 });
+test('Qevrion and legacy products preserve the longest valid entitlement', () => {
+  const lifetime = { isActive: true, expirationDate: null };
+  const monthly = { isActive: true, expirationDate: '2027-01-01T00:00:00Z' };
+  const yearly = { isActive: true, expirationDate: '2027-12-01T00:00:00Z' };
+  assert.equal(proEntitlement({ qevrion_pro: monthly }), monthly);
+  assert.equal(proEntitlement({ pro: lifetime, qevrion_pro: monthly }), lifetime);
+  assert.equal(proEntitlement({ pro: monthly, qevrion_pro: yearly }), yearly);
+  assert.equal(
+    proEntitlement({ pro: yearly, qevrion_pro: { ...lifetime, isActive: false } }),
+    yearly,
+  );
+  assert.equal(
+    proEntitlement({ qevrion_pro: { ...monthly, expirationDate: 'invalid' } }),
+    undefined,
+  );
+  for (const id of [
+    'lifetime',
+    'yearly',
+    'monthly',
+    'camera_pro_lifetime',
+    'camera_pro_annual',
+    'camera_pro_monthly',
+  ])
+    assert.ok(productLabel(id));
+  assert.equal(productLabel('unrelated'), undefined);
+});
+
 function passes(profile, flag, platform = 'ios') {
   const env = { ...process.env, EAS_BUILD_PROFILE: profile, EAS_BUILD_PLATFORM: platform };
   delete env.FRAME_INTERNAL_PRO;

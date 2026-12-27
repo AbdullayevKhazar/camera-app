@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "codex-quota-optimizer": {
+      "commit": "a40185d3e02ddf2d064608ed6e58827beee05538",
+      "computedHash": "90a59d74c6c739c7f542529ecf1fac21d990a3b067055a7a43154d8132288dec",
+      "skillPath": "skills/codex-quota-optimizer/SKILL.md",
+      "source": "ctdaniel/codex-quota-optimizer",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

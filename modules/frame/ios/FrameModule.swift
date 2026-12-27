@@ -1,11 +1,6 @@
 import ExpoModulesCore
 import AVFoundation
 import MetalKit
-import ImageIO
-private final class MetalSurface: UIView {
-  override class var layerClass: AnyClass { CAMetalLayer.self }
-  var metal: CAMetalLayer { layer as! CAMetalLayer }
-}
 import StoreKit
 import UIKit
 
@@ -25,92 +20,409 @@ public class FrameModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("FrameEngine")
+    // Increment for incompatible bridge signatures or payloads. These describe
+    // the installed API. Hardware support is still negotiated per camera.
+    Constant("apiVersion") { 3 }
+    Constant("capabilities") {
+      ["sessionState","lookRequests","recordingIDs","mediaRecovery",
+       "zoomSnapshots","focusMetering","controlReadback","captureAccess"]
+    }
+    AsyncFunction("pendingMedia") { () throws -> [[String:String]] in
+      try CaptureInbox.pending()
+    }.runOnQueue(CaptureInbox.queue)
+    AsyncFunction("saveMedia") { (uri: String) throws -> String? in
+      try CaptureInbox.transfer(uri,discard:false)
+    }.runOnQueue(CaptureInbox.queue)
+    AsyncFunction("discardMedia") { (uri: String) throws in
+      _ = try CaptureInbox.transfer(uri,discard:true)
+    }.runOnQueue(CaptureInbox.queue)
     AsyncFunction("internalAccess") { () async -> Bool in
       await FrameModule.internalAccess()
     }
     View(FrameView.self) {
-      Events("onStatus")
+      Events("onStatus","onZoom")
       Prop("cameraID") { (view: FrameView, id: String) in view.configure(id) }
       Prop("running") { (view: FrameView, active: Bool) in view.run(active) }
       Prop("settings") { (view: FrameView, values: [String:Double]) in
-        view.queue.async { view.grade.options = values }
+        view.queue.async { view.noteInteraction(); view.applySettings(values) }
       }
-      AsyncFunction("look") { (view: FrameView, name: String, promise: Promise) in
+      AsyncFunction("look") { (view: FrameView, name: String, id: String, promise: Promise) in
+        view.selectLook(name, id:id, promise:promise)
+      }
+      AsyncFunction("zoom") { (view: FrameView, cameraID: String, generation: Int,
+                             factor: Double, intent: String, promise: Promise) in
         view.queue.async {
-          do { try view.grade.select(name); promise.resolve(nil) }
-          catch { promise.reject("LUT","Use a valid RGB .cube with a unit domain.") }
+          do {
+            guard ["drag","preset","ramp"].contains(intent),
+                  view.zoom.limits?.multiplier != nil else { throw EngineError.unavailable }
+            try view.setZoom(cameraID:cameraID, generation:generation, factor:CGFloat(factor), intent:intent)
+            promise.resolve(nil)
+          } catch { promise.reject("ZOOM","Zoom unavailable for this camera configuration.") }
         }
       }
-      AsyncFunction("adjust") { (view: FrameView, key: String, value: Double, promise: Promise) in
+      AsyncFunction("adjust") { (view: FrameView, camera: String, generation: String, key: String, value: Double, promise: Promise) in
         view.queue.async {
-          do { try view.adjust(key,value); promise.resolve(nil) }
-          catch { promise.reject("CONTROL","Control unavailable") }
+          view.noteInteraction()
+          view.adjust(camera,generation,key,value,promise)
+        }
+      }
+      AsyncFunction("focusLock") { (view: FrameView, camera: String, generation: String,
+                                  epoch: String, lock: Bool, promise: Promise) in
+        view.queue.async {
+          guard camera == view.device?.uniqueID, generation == view.generation.uuidString,
+                epoch == view.previewEpoch?.uuidString,
+                view.focusAction(lock ? .lock : .unlock,point:nil) else {
+            promise.reject("FOCUS","Focus or metering unavailable"); return
+          }
+          promise.resolve(nil)
         }
       }
       AsyncFunction("mode") { (view:FrameView, mode:String) in view.queue.async { view.switchMode(mode) } }
-      AsyncFunction("record") { (view: FrameView) in view.queue.async { view.toggleMovie() } }
-      AsyncFunction("snap") { (view: FrameView) in view.snap() }
+      AsyncFunction("startRecording") { (view: FrameView, id: Int, mix: Double, promise: Promise) in
+        view.queue.async {
+          do { try view.startMovie(id:id,mix:mix); promise.resolve(nil) }
+          catch {
+            view.rejectRecording(id,command:"start",reason:error.localizedDescription)
+            promise.reject("RECORD_START",error.localizedDescription)
+          }
+        }
+      }
+      AsyncFunction("stopRecording") { (view: FrameView, id: Int, promise: Promise) in
+        view.queue.async {
+          guard view.stopRecording(id:id) else {
+            view.rejectRecording(id,command:"stop",reason:"Recording is no longer active.")
+            promise.reject("RECORD_STOP","Recording is no longer active."); return
+          }
+          promise.resolve(nil)
+        }
+      }
+      AsyncFunction("snap") { (view: FrameView, mix: Double) in view.snap(mix:mix) }
     }
   }
 }
 
-final class FrameView: ExpoView, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+final class FrameView: ExpoView, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
   let direct = AVCaptureMovieFileOutput()
   var directPreview:AVCaptureVideoPreviewLayer?
   var mode = "SDR"
+  var modeBeforeSwitch: String?
   let audio = AVCaptureAudioDataOutput()
   var microphone: AVCaptureDeviceInput?
-  var movie: Movie?
-  var clean: Movie?
-  var lastPreview = CMTime.invalid
-  var nextThumbnail = 0.0
+  // Session queue owns device state, shutter settings and take transitions.
+  let queue = DispatchQueue(label:"frame.session", qos:.userInitiated)
+  var directFiles: CaptureInbox?
+  var directURL: URL? { directFiles?.main }
+  var recordingTask = UIBackgroundTaskIdentifier.invalid // main
+  var recording: Recording?
+  var takes = RecordingIDs()
+  var finishing = false
+  var photoRequest: PhotoRequest?
+  var capturing: Bool { photoRequest != nil }
+  let photoQueue = DispatchQueue(label:"frame.photo", qos:.userInitiated, autoreleaseFrequency:.workItem)
   let onStatus = EventDispatcher()
-  let queue = DispatchQueue(label:"frame.engine", qos:.userInitiated)
+  let onZoom = EventDispatcher()
+  let zoom = ZoomState()
+
+  // Both delegates share one FIFO. Only that queue reads or writes the delivery snapshot.
+  let samples = DispatchQueue(label:"frame.samples", qos:.userInitiated)
+  let media = DispatchQueue(label:"frame.media", qos:.userInitiated, autoreleaseFrequency:.workItem)
+  private struct Feed {
+    let grade: Grade
+    let recording: Recording?
+    let capturing: Bool
+    let generation: UUID
+    let preview: UUID?
+    let canPreview60: Bool
+  }
+  private var feed: Feed? {
+    didSet {
+      #if DEBUG
+      if feed?.preview != oldValue?.preview { diagnostics = PreviewDiagnostics() }
+      #endif
+    }
+  }
+  var deliveryPressure = RecordingPressure()
+  private var recordingLimitUntil = 0.0
+  private var pacing = PreviewPacing()
+  private var interactionUntil = 0.0
+  #if DEBUG
+  private var diagnostics = PreviewDiagnostics()
+  #endif
+  private var nextThumbnail = 0.0
+  private var lastSize = CGSize.zero
+  var generation = UUID() // session
+  let focusState = FocusState()
+  var pendingControls = [String:PendingControl]()
+  private var lastEpoch: UUID? // samples
+  private struct PreviewState: Equatable {
+    let layout: UUID
+    let orientation: AVCaptureVideoOrientation
+    let recording: Bool
+  }
+  private var previewLayout: UUID? // session
+  private var publishedPreview: PreviewState? // session
+  var previewEpoch: UUID? // session
+  private var fastDisplay = false // session
+  private var fastFormat = false // session
+  private let videoSlots = DispatchSemaphore(value:2)
+  private let audioSlots = DispatchSemaphore(value:16)
+
+  func publishFeed() {
+    dispatchPrecondition(condition:.onQueue(queue))
+    let enabled = lifecycle.state == .running && currentRequest && mode == "SDR" && device != nil
+    let preview = previewLayout.map {
+      PreviewState(layout:$0, orientation:orientation, recording:recording != nil)
+    }
+    updatePreview(enabled ? preview : nil)
+    let snapshot = enabled
+      ? Feed(grade:recording?.grade ?? grade, recording:recording, capturing:capturing || finishing, generation:generation,
+             preview:previewEpoch, canPreview60:fastFormat) : nil
+    samples.async { self.feed = snapshot }
+  }
+
+  private func updatePreview(_ state: PreviewState?) {
+    guard state != publishedPreview else { return }
+    publishedPreview = state
+    // Query capability only at a stream transition. The camera format and
+    // recording frame durations remain entirely under the existing controls.
+    fastFormat = false
+    if state != nil, fastDisplay, let device {
+      let duration = device.activeVideoMinFrameDuration.seconds
+      fastFormat = duration > 0 && duration <= 1.0/59 &&
+        device.activeFormat.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 59.9 }
+    }
+    let epoch = state.map { _ in UUID() }
+    previewEpoch = epoch
+    focusState.target = nil
+    focusState.imageSize = .zero
+    renderer.reset(to:epoch)
+    DispatchQueue.main.async { self.installPreview(epoch, layout:state?.layout) }
+  }
+
+  func pauseDelivery(reconfiguring: Bool = true) {
+    dispatchPrecondition(condition:.onQueue(queue))
+    invalidateFocus()
+    cancelControls()
+    invalidateZoom()
+    generation = UUID()
+    updatePreview(nil)
+    // A permission sheet can briefly suspend the same session just before Record.
+    if reconfiguring { frameSize = .zero }
+    samples.async {
+      self.feed = nil
+      self.pacing = PreviewPacing()
+      self.lastSize = .zero
+    }
+  }
+
+  private let loader = DispatchQueue(label:"frame.looks", qos:.userInitiated)
+  private var selection = UUID()
+  var proUntil = 0.0
+  var accessResetPending = false
+  private let thumbnailSlot = DispatchSemaphore(value:1)
+  private var lastInteraction = -Double.infinity // session
+
+  func noteInteraction() {
+    dispatchPrecondition(condition:.onQueue(queue))
+    let now = CACurrentMediaTime()
+    guard now - lastInteraction >= 0.15 else { return }
+    lastInteraction = now
+    samples.async { self.interactionUntil = now + 0.5 }
+  }
+
+  // Load bundled tables off the camera queue. A swipe may supersede a request.
+  func selectLook(_ name:String, id:String, promise:Promise) {
+    queue.async {
+      self.noteInteraction()
+      let token = UUID()
+      self.selection = token
+      if name.isEmpty && id.isEmpty {
+        self.grade.look = nil
+        promise.resolve("")
+        return
+      }
+      guard self.recording == nil, !self.finishing, !name.isEmpty, Cube.validStem(id),
+            CaptureAccess.free[id].map({ $0 == name }) ?? true,
+            self.grade.appliedID != id else {
+        promise.resolve(self.grade.appliedID)
+        return
+      }
+      self.loader.async {
+        guard self.queue.sync(execute: { self.selection == token }) else {
+          promise.resolve(nil)
+          return
+        }
+        let cube = try? Grade.load(name)
+        self.queue.async {
+          if self.selection == token, let cube, self.recording == nil, !self.finishing {
+            self.grade.look = Grade.Look(id:id, cube:cube)
+          }
+          // A missing LUT leaves the last committed look intact, even if its
+          // acknowledgement was superseded in JS. Report that identity.
+          promise.resolve(self.grade.appliedID)
+        }
+      }
+    }
+  }
   let session = AVCaptureSession()
   let video = AVCaptureVideoDataOutput()
   let photos = AVCapturePhotoOutput()
-  let grade: Grade
-  private let surface: MetalSurface
+  var grade: Grade { didSet { publishFeed() } }
+  private let renderer: PreviewRenderer
+  private let surface = UIView(frame:.zero)
+  private let metal: MTLDevice?
+  // UIKit and layer geometry are main-thread only.
+  private var previewActive = UIApplication.shared.applicationState == .active
+  private var previewLayer: CAMetalLayer?
+  private var layoutID: UUID?
+  private var drawableSize = CGSize.zero
+  private var layoutOrientation: AVCaptureVideoOrientation = .portrait
+  private var displaySupports60 = false
   var device: AVCaptureDevice?
-  var active = false
-  var capturing = false
-  var settingsAtCapture = [String:Double]()
-  var cubeAtCapture: Cube?
-  let slots = DispatchSemaphore(value: 2)
-
+  // Main publishes intent immediately, including while startRunning is in progress.
+  private var requestedSession = SessionRequest()
+  private let intentLock = NSLock()
+  private var latestRevision = 0
+  var lifecycle = SessionPolicy()
+  var rebuild = true
+  var announceConfiguration = false
+  var manualValues = [String:Double]()
+  var selectedFormat: String?
+  var savedZoom: CGFloat?
+  var pressureObserver: NSKeyValueObservation?
+  var viewRevision: Int { intentLock.withLock { latestRevision } }
+  var currentRequest: Bool { lifecycle.revision == viewRevision }
+  var canCapture: Bool { lifecycle.state == .running && currentRequest && session.isRunning && !session.isInterrupted }
   required init(appContext: AppContext? = nil) {
-    let metal = MTLCreateSystemDefaultDevice()
-    grade = Grade(device:metal)
-    surface = MetalSurface(frame:.zero)
+    let device = MTLCreateSystemDefaultDevice()
+    let initial = Grade(device:device)
+    metal = device
+    grade = initial
+    renderer = PreviewRenderer(grade:initial)
     super.init(appContext:appContext)
-    surface.metal.device = metal
-    surface.metal.framebufferOnly = false
-    surface.metal.pixelFormat = .bgra8Unorm
-    surface.metal.colorspace = Grade.space
     addSubview(surface)
-    surface.addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(pinch(_:))))
-    surface.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(tap(_:))))
+    let pinchGesture = UIPinchGestureRecognizer(target:self,action:#selector(pinch(_:)))
+    let tapGesture = FocusTap(target:self,action:#selector(tap(_:)))
+    let hold = FocusHold(target:self,action:#selector(holdFocus(_:)))
+    hold.minimumPressDuration = 0.5
+    hold.allowableMovement = 10
+    tapGesture.require(toFail:hold)
+    tapGesture.require(toFail:pinchGesture)
+    surface.addGestureRecognizer(pinchGesture)
+    surface.addGestureRecognizer(hold)
+    surface.addGestureRecognizer(tapGesture)
+    let center = NotificationCenter.default
+    for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.interruptionEndedNotification,
+                 AVCaptureSession.runtimeErrorNotification] {
+      center.addObserver(self, selector:#selector(sessionEvent(_:)), name:name, object:session)
+    }
+    center.addObserver(self, selector:#selector(sessionEvent(_:)), name:AVCaptureDevice.wasDisconnectedNotification, object:nil)
+    center.addObserver(self, selector:#selector(sessionEvent(_:)), name:AVAudioSession.interruptionNotification, object:nil)
+    for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willResignActiveNotification,
+                 UIApplication.didBecomeActiveNotification] {
+      center.addObserver(self, selector:#selector(previewActivityChanged(_:)), name:name, object:nil)
+    }
   }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    pressureObserver?.invalidate()
+  }
+
+  // Never resize a drawable pool in use by the render thread. Only replace the
+  // layer at a transition, leaving the view, gestures and GPU resources intact.
+  private func installPreview(_ epoch: UUID?, layout: UUID?) {
+    dispatchPrecondition(condition:.onQueue(.main))
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    previewLayer?.removeFromSuperlayer()
+    previewLayer = nil
+    displayedEpoch = nil
+    // A hold begun on a previous lens or layout must not land on the new one.
+    for gesture in surface.gestureRecognizers ?? [] where gesture is FocusHold || gesture is FocusTap {
+      gesture.isEnabled = false
+      gesture.isEnabled = true
+    }
+    guard previewActive, let epoch, let layout, layout == layoutID, let metal, window != nil else { return }
+    let target = CAMetalLayer()
+    target.device = metal
+    target.framebufferOnly = false
+    target.pixelFormat = .bgra8Unorm
+    target.colorspace = Grade.space
+    target.frame = surface.bounds
+    target.drawableSize = drawableSize
+    surface.layer.addSublayer(target)
+    previewLayer = target
+    displayedEpoch = epoch
+    renderer.attach(target, for:epoch)
+  }
+
+  private func suspendPreview() {
+    guard layoutID != nil else { return }
+    layoutID = nil
+    renderer.reset(to:nil)
+    installPreview(nil, layout:nil)
+    queue.async {
+      self.previewLayout = nil
+      self.publishFeed()
+    }
+  }
+
+  @objc private func previewActivityChanged(_ notification: Notification) {
+    previewActive = notification.name == UIApplication.didBecomeActiveNotification
+    updateRequest { $0.foreground = previewActive }
+    if previewActive { setNeedsLayout() }
+    else { suspendPreview() }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     surface.frame = bounds
-    let scale = min(2,traitCollection.displayScale)
-    surface.metal.drawableSize = CGSize(width:max(1,bounds.width*scale),height:max(1,bounds.height*scale))
     let orientation = window?.windowScene?.interfaceOrientation
     let o: AVCaptureVideoOrientation = orientation == .landscapeLeft ? .landscapeLeft :
       orientation == .landscapeRight ? .landscapeRight : .portrait
     directPreview?.frame = bounds
     directPreview?.connection?.videoOrientation = o
-    queue.async { self.orient(o) }
+    guard previewActive, window != nil, !bounds.isEmpty else {
+      suspendPreview()
+      return
+    }
+    let scale = min(2,traitCollection.displayScale)
+    let size = CGSize(width:max(1,bounds.width*scale),height:max(1,bounds.height*scale))
+    let highRate = (window?.screen.maximumFramesPerSecond ?? 0) >= 60
+    guard layoutID == nil || drawableSize != size || layoutOrientation != o || displaySupports60 != highRate else { return }
+    let id = UUID()
+    let viewSize = surface.bounds.size
+    layoutID = id
+    drawableSize = size
+    layoutOrientation = o
+    displaySupports60 = highRate
+    renderer.reset(to:nil)
+    installPreview(nil, layout:nil)
+    queue.async {
+      self.previewLayout = id
+      self.focusState.viewSize = viewSize
+      self.fastDisplay = highRate
+      self.orient(o)
+      self.publishFeed()
+    }
   }
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { run(false) }
+    previewActive = UIApplication.shared.applicationState == .active
+    updateRequest {
+      $0.mounted = window != nil
+      $0.foreground = previewActive
+    }
+    if window == nil {
+      suspendPreview()
+    } else { setNeedsLayout() }
   }
   var deferredOrientation: AVCaptureVideoOrientation?
   var orientation: AVCaptureVideoOrientation = .portrait
   func orient(_ o: AVCaptureVideoOrientation) {
-    if movie != nil { deferredOrientation = o; return }
+    if recording != nil || photoRequest?.awaitingCapture == true { deferredOrientation = o; return }
     orientation = o
     for output in [video as AVCaptureOutput,photos] {
       if let c = output.connection(with:.video) {
@@ -122,167 +434,147 @@ final class FrameView: ExpoView, AVCaptureVideoDataOutputSampleBufferDelegate, A
       }
     }
   }
+  func restoreOrientation() {
+    if let value = deferredOrientation {
+      deferredOrientation = nil
+      orient(value)
+      publishFeed()
+    }
+  }
   func emit(_ info:[String:Any]) { DispatchQueue.main.async { self.onStatus(info) } }
-  func run(_ enabled:Bool) {
-    queue.async {
-      self.active = enabled
-      if !enabled && self.direct.isRecording { self.direct.stopRecording() }
-      if !enabled && self.movie != nil { self.toggleMovie() }
-      if enabled && self.device != nil { self.session.startRunning() }
-      else { self.session.stopRunning() }
+  // Configuration events belong to a lens. Completed media must still be
+  // delivered even when the originating camera is no longer selected.
+  func emitConfiguration(_ info: [String:Any]) {
+    let id = lifecycle.request.cameraID
+    let revision = lifecycle.revision
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.viewRevision == revision, self.requestedSession.mounted,
+            self.requestedSession.cameraID == id else { return }
+      self.onStatus(info)
     }
   }
-  func configure(_ id:String) {
-    queue.async {
-      guard self.grade.gpu != nil else { self.emit(["error":"Metal unavailable"]); return }
-      guard AVCaptureDevice.authorizationStatus(for:.video) == .authorized,
-            let d = AVCaptureDevice(uniqueID:id), let input = try? AVCaptureDeviceInput(device:d) else {
-        self.emit(["error":"Camera unavailable"]); return
-      }
-      self.mode = "SDR"
-      DispatchQueue.main.async { self.directPreview?.removeFromSuperlayer(); self.directPreview = nil }
-      self.session.beginConfiguration()
-      self.session.automaticallyConfiguresCaptureDeviceForWideColor = false
-      self.session.inputs.forEach { self.session.removeInput($0) }
-      self.session.outputs.forEach { self.session.removeOutput($0) }
-      if self.session.canSetSessionPreset(.photo) { self.session.sessionPreset = .photo }
-      self.device = nil
-      defer {
-        self.session.commitConfiguration()
-        if self.active && self.device != nil { self.session.startRunning() }
-      }
-      guard self.session.canAddInput(input) else { self.emit(["error":"Camera unavailable"]); return }
-      self.session.addInput(input)
-      for output in [self.video as AVCaptureOutput,self.photos] {
-        guard self.session.canAddOutput(output) else { self.emit(["error":"Output unavailable"]); return }
-        self.session.addOutput(output)
-      }
-      if (try? d.lockForConfiguration()) != nil {
-        if d.activeFormat.supportedColorSpaces.contains(.sRGB) { d.activeColorSpace = .sRGB }
-        if d.activeFormat.isVideoHDRSupported { d.automaticallyAdjustsVideoHDREnabled = false; d.isVideoHDREnabled = false }
-        d.unlockForConfiguration()
-      }
-      self.device = d
-      self.video.alwaysDiscardsLateVideoFrames = true
-      let format = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-      if self.video.availableVideoPixelFormatTypes.contains(format) {
-        self.video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String:format]
-      } else { self.video.videoSettings = [:] }
-      self.video.setSampleBufferDelegate(self,queue:self.queue)
-      self.orient(self.orientation)
-      self.capabilities(d)
+  func run(_ enabled: Bool) { updateRequest { $0.requested = enabled } }
+  func configure(_ id: String) { updateRequest { $0.cameraID = id } }
+
+  private func updateRequest(_ change: (inout SessionRequest) -> Void) {
+    dispatchPrecondition(condition:.onQueue(.main))
+    var next = requestedSession
+    change(&next)
+    guard next != requestedSession else { return }
+    requestedSession = next
+    let revision = intentLock.withLock {
+      latestRevision += 1
+      return latestRevision
     }
+    queue.async { [request = next] in self.applyRequest(request,revision:revision) }
   }
-  @objc func pinch(_ g:UIPinchGestureRecognizer) {
-    let scale = g.scale
-    g.scale = 1
-    queue.async {
-      guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
-      d.videoZoomFactor = min(d.maxAvailableVideoZoomFactor,max(d.minAvailableVideoZoomFactor,d.videoZoomFactor*scale))
-      d.unlockForConfiguration()
-    }
-  }
+
   var frameSize = CGSize.zero
+  private var displayedEpoch: UUID? // main
   @objc func tap(_ g:UITapGestureRecognizer) {
-    let p = g.location(in:surface), bounds = surface.bounds
+    if g.state == .ended { sendFocus(.tap,g) }
+  }
+  @objc func holdFocus(_ g:FocusHold) {
+    if g.state == .began && g.numberOfTouches == 1 { sendFocus(.lock,g) }
+  }
+  private func sendFocus(_ action: FocusAction, _ gesture: UIGestureRecognizer) {
+    guard let epoch = displayedEpoch, previewActive else { return }
+    let point = gesture.location(in:surface)
     queue.async {
-      guard let d = self.device, d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.autoFocus),
-        self.frameSize.width > 0 else { return }
-      let r = AVMakeRect(aspectRatio:self.frameSize,insideRect:bounds)
-      guard r.contains(p), (try? d.lockForConfiguration()) != nil else { return }
-      let u = (p.x-r.minX)/r.width, y = (p.y-r.minY)/r.height
-      let x = d.position == .front ? 1-u : u
-      switch self.orientation {
-      case .landscapeRight: d.focusPointOfInterest = CGPoint(x:x,y:y)
-      case .landscapeLeft: d.focusPointOfInterest = CGPoint(x:1-x,y:1-y)
-      default: d.focusPointOfInterest = CGPoint(x:y,y:1-x)
-      }
-      d.focusMode = .autoFocus
-      d.unlockForConfiguration()
+      guard self.previewEpoch == epoch else { return }
+      _ = self.focusAction(action,point:point)
     }
   }
+  func reducePreview(for take: Recording) {
+    dispatchPrecondition(condition:.onQueue(samples))
+    if feed?.recording === take { recordingLimitUntil = CACurrentMediaTime() + 1.5 }
+  }
+
+  private func rejected(_ take: Recording, video: Bool) {
+    switch deliveryPressure.reject(video:video,now:CACurrentMediaTime()) {
+    case .reducePreview: reducePreview(for:take)
+    case .stop: queue.async { self.stopMovie(take,reason:"Recording stopped due to sustained capture overload") }
+    case .none: break
+    }
+  }
+
   func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+    dispatchPrecondition(condition:.onQueue(samples))
+    guard let feed else { return }
     if output === audio {
-      func send(_ m:Movie?) {
-        if let m, let start = m.first, sample.presentationTimeStamp >= start, m.audio.isReadyForMoreMediaData { m.audio.append(sample) }
+      guard let take = feed.recording else { return }
+      guard audioSlots.wait(timeout:.now()) == .success else { rejected(take,video:false); return }
+      media.async { [audioSlots] in
+        defer { audioSlots.signal() }
+        take.appendAudio(sample)
       }
-      send(movie)
-      send(clean)
       return
     }
-    guard active, let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+    guard output === video, let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
     let pts = sample.presentationTimeStamp
-    let interval = ProcessInfo.processInfo.thermalState.rawValue >= 2 ? 1.0/15 : 1.0/30
-    let show = !lastPreview.isValid || pts < lastPreview || (pts-lastPreview).seconds >= interval-0.001
-    guard movie != nil || show else { return }
-    let input = CIImage(cvPixelBuffer:buffer)
+    let process = ProcessInfo.processInfo
+    let thermal = process.thermalState
+    let lowPower = process.isLowPowerModeEnabled
     let now = CACurrentMediaTime()
-    if now >= nextThumbnail && movie == nil && !capturing &&
-       ProcessInfo.processInfo.thermalState == .nominal && !ProcessInfo.processInfo.isLowPowerModeEnabled {
-      nextThumbnail = now + 0.5
-      DispatchQueue.main.async { [grade] in Thumbnail.update(input,context:grade.context) }
+    let limited = feed.recording != nil && now < recordingLimitUntil
+    let hot = thermal == .serious || thermal == .critical || limited
+    let show = feed.preview != nil && pacing.select(time:pts.seconds, canRun60:feed.canPreview60,
+      nominal:thermal == .nominal && !lowPower, hot:hot, readLoad:{ [renderer] in renderer.takeLoad() })
+    #if DEBUG
+    diagnostics.capture(skipped:feed.preview != nil && !show, target:pacing.fps, thermal:thermal, renderer:renderer)
+    #endif
+    guard feed.recording != nil || show else { return }
+    guard videoSlots.wait(timeout:.now()) == .success else {
+      #if DEBUG
+      diagnostics.rejected += 1
+      #endif
+      if let take = feed.recording { rejected(take,video:true) }
+      return
     }
-    let image = grade.apply(input)
-    frameSize = image.extent.size
-    do {
-      try movie?.append(image,pts,grade.context)
-      try clean?.append(input,pts,grade.context)
-    } catch { toggleMovie() }
-    guard show else { return }
-    lastPreview = pts
-    guard slots.wait(timeout:.now()) == .success else { return }
-    DispatchQueue.main.async { [self] in
-      guard let drawable = surface.metal.nextDrawable(), let command = grade.gpu?.makeCommandBuffer() else {
-        slots.signal(); return
+    let quality = CGFloat(pacing.scale)
+    let size = CGSize(width:CGFloat(CVPixelBufferGetWidth(buffer)),height:CGFloat(CVPixelBufferGetHeight(buffer)))
+    if size != lastSize || lastEpoch != feed.preview {
+      lastSize = size
+      lastEpoch = feed.preview
+      queue.async { [generation = feed.generation, epoch = feed.preview] in
+        guard self.generation == generation, self.previewEpoch == epoch else { return }
+        self.frameSize = size
+        self.focusState.imageSize = size
+        self.publishFocus()
       }
-      let rect = CGRect(origin:.zero,size:surface.metal.drawableSize)
-      let target = AVMakeRect(aspectRatio:image.extent.size,insideRect:rect)
-      let scale = target.width/image.extent.width
-      let fitted = image.transformed(by:CGAffineTransform(translationX:target.minX,y:target.minY).scaledBy(x:scale,y:scale))
-      grade.context.render(fitted.composited(over:CIImage(color:.black)), to:drawable.texture,
-        commandBuffer:command,bounds:rect,colorSpace:Grade.space)
-      command.present(drawable)
-      command.addCompletedHandler { [slots] _ in slots.signal() }
-      command.commit()
-
     }
-  }
-  func snap() {
-    queue.async {
-      guard self.session.isRunning, !self.capturing else { self.emit(["error":"Camera busy"]); return }
-      self.capturing = true
-      self.settingsAtCapture = self.grade.options
-      self.cubeAtCapture = self.grade.cube
-      let s = AVCapturePhotoSettings()
-      if self.grade.options["flash"] == 1 && self.photos.supportedFlashModes.contains(.on) { s.flashMode = .on }
-      self.photos.capturePhoto(with:s,delegate:self)
+    let duration = sample.duration
+    let thumbnail = show && now >= nextThumbnail && feed.recording == nil && !feed.capturing &&
+      !hot && !pacing.underPressure && thumbnailSlot.wait(timeout:.now()) == .success
+    if thumbnail {
+      nextThumbnail = now + (lowPower || thermal == .fair ? 1.0 : now < interactionUntil ? 0.5 : 0.2)
     }
-  }
-  func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-    queue.async {
-      defer { self.capturing = false }
-      guard error == nil, let data = photo.fileDataRepresentation(),
-        let source = CIImage(data:data,options:[.applyOrientationProperty:true]) else {
-        self.emit(["error":"Photo failed"]); return
-      }
-      let previous = self.grade.options, oldCube = self.grade.cube
-      self.grade.options = self.settingsAtCapture
-      self.grade.cube = self.cubeAtCapture
-      let result = self.grade.apply(source)
-      self.grade.options = previous
-      self.grade.cube = oldCube
-      let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".jpg")
-      do {
-        try self.grade.context.writeJPEGRepresentation(of:result,to:url,colorSpace:Grade.space,
-          options:[CIImageRepresentationOption(rawValue:kCGImageDestinationLossyCompressionQuality as String):0.97])
-        var info = ["file":url.absoluteString]
-        if self.settingsAtCapture["keep"] == 1 {
-          let original = url.deletingPathExtension().appendingPathExtension("original.jpg")
-          try data.write(to:original,options:.atomic)
-          info["original"] = original.absoluteString
+    // Strongly retain the pixel buffer through the asynchronous handoff. CIImage
+    // keeps its source alive for the existing bounded preview and thumbnail paths.
+    media.async { [self, buffer] in
+      defer { videoSlots.signal() }
+      var grade = feed.grade
+      if show && feed.recording != nil { grade.shareGrainPhase() }
+      let input = CIImage(cvPixelBuffer:buffer)
+      let rendered = feed.recording?.appendVideo(input,grade:grade,time:pts,duration:duration,preview:show && !limited)
+      if show, let epoch = feed.preview {
+        renderer.offer(PreviewFrame(source:rendered ?? input, grade:rendered == nil ? grade : nil, quality:quality, epoch:epoch))
+        if thumbnail {
+          DispatchQueue.main.async { [thumbnailSlot, renderer, context = grade.context] in
+            Thumbnail.update(input, context:context, renderer:renderer, epoch:epoch) {
+              thumbnailSlot.signal()
+            }
+          }
         }
-        self.emit(info)
-      } catch { self.emit(["error":"Export failed"]) }
+      }
     }
+  }
+
+  func captureOutput(_ output: AVCaptureOutput, didDrop sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+    guard output === video else { return }
+    if let take = feed?.recording { rejected(take,video:true) }
+    #if DEBUG
+    diagnostics.dropped += 1
+    #endif
   }
 }

@@ -17,6 +17,6 @@ Pod::Spec.new do |s|
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
   s.source_files = '*.swift'
-  s.resources = 'Looks/*.cube'
+  s.resources = 'LUTs/*.lut33'
   s.swift_version = '5.9'
 end

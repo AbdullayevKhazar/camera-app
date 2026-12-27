@@ -17,72 +17,93 @@ extension FrameView: AVCaptureFileOutputRecordingDelegate {
         f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
     }
   }
-  func switchMode(_ mode:String) {
-    guard let d = device, movie == nil, !direct.isRecording, !capturing else { emit(["error":"Camera busy"]); return }
-    if mode == "SDR" { configure(d.uniqueID); return }
-    guard let space = nativeModes(d)[mode], let f = nativeFormat(d,space) else {
+  func switchMode(_ requested: String) {
+    guard canCapture, !accessResetPending, requested == "SDR" || proActive,
+          let d = device, recording == nil, !finishing, directURL == nil, !capturing else {
+      emit(["error":"Camera busy"]); return
+    }
+    guard requested != mode else { emitConfiguration(["mode":mode]); return }
+    guard requested == "SDR" || nativeModes(d)[requested] != nil else {
       emit(["error":"Unavailable format"]); return
     }
-    session.beginConfiguration()
-    session.automaticallyConfiguresCaptureDeviceForWideColor = false
-    session.removeOutput(video)
-    session.removeOutput(photos)
-    do {
-      guard session.canAddOutput(direct) else { throw EngineError.unavailable }
-      session.addOutput(direct)
-      try d.lockForConfiguration()
-      d.activeFormat = f
-      d.activeColorSpace = space
-      if f.isVideoHDRSupported { d.automaticallyAdjustsVideoHDREnabled = false; d.isVideoHDREnabled = mode == "HDR" }
-      let step = CMTime(value:1,timescale:30)
-      d.activeVideoMinFrameDuration = step
-      d.activeVideoMaxFrameDuration = step
-      d.unlockForConfiguration()
-      guard let conn = direct.connection(with:.video) else { throw EngineError.unavailable }
-      let codec:AVVideoCodecType = mode == "HDR" ? .hevc : .proRes422
-      guard direct.availableVideoCodecTypes.contains(codec) else { throw EngineError.unavailable }
-      direct.setOutputSettings([AVVideoCodecKey:codec],for:conn)
-      session.commitConfiguration()
-      self.mode = mode
-      DispatchQueue.main.async {
-        let layer = AVCaptureVideoPreviewLayer(session:self.session)
-        layer.videoGravity = .resizeAspect
-        layer.frame = self.bounds
-        self.layer.addSublayer(layer)
-        self.directPreview = layer
-        self.setNeedsLayout()
-      }
-      emit(["mode":mode])
-    } catch {
-      session.commitConfiguration()
-      configure(d.uniqueID)
-      emit(["error":"This camera cannot record that codec."])
-    }
+    modeBeforeSwitch = mode
+    mode = requested
+    rebuild = true
+    reconcileSession()
   }
-  func toggleDirect() {
-    if direct.isRecording { direct.stopRecording(); return }
-    guard active, AVCaptureDevice.authorizationStatus(for:.audio) == .authorized,
+
+  // Called inside the session queue's single configuration transaction.
+  func configureDirect(_ d: AVCaptureDevice) throws {
+    guard let space = nativeModes(d)[mode], let f = nativeFormat(d,space) else {
+      throw EngineError.unavailable
+    }
+    guard session.canAddOutput(direct) else { throw EngineError.unavailable }
+    session.addOutput(direct)
+    try d.lockForConfiguration()
+    d.activeFormat = f
+    d.activeColorSpace = space
+    if f.isVideoHDRSupported { d.automaticallyAdjustsVideoHDREnabled = false; d.isVideoHDREnabled = mode == "HDR" }
+    let step = CMTime(value:1,timescale:30)
+    d.activeVideoMinFrameDuration = step
+    d.activeVideoMaxFrameDuration = step
+    d.unlockForConfiguration()
+    guard let conn = direct.connection(with:.video) else { throw EngineError.unavailable }
+    let codec:AVVideoCodecType = mode == "HDR" ? .hevc : .proRes422
+    guard direct.availableVideoCodecTypes.contains(codec) else { throw EngineError.unavailable }
+    direct.setOutputSettings([AVVideoCodecKey:codec],for:conn)
+  }
+
+  func startDirect() throws {
+    guard !direct.isRecording, let video = direct.connection(with:.video),
+          video.isEnabled, video.isActive else { throw RecordingError("Recording unavailable") }
+    guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized,
       let mic = AVCaptureDevice.default(for:.audio),let input = try? AVCaptureDeviceInput(device:mic),
-      session.canAddInput(input) else { emit(["error":"Microphone unavailable"]); return }
+      session.canAddInput(input) else { throw RecordingError("Microphone unavailable") }
     session.addInput(input)
     microphone = input
-    guard direct.connection(with:.audio) != nil else {
-      detachAudio(); emit(["error":"Audio unavailable"]); return
-    }
-    if let connection = direct.connection(with:.video), connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mov")
-    direct.startRecording(to:file,recordingDelegate:self)
+    guard direct.connection(with:.audio) != nil else { throw RecordingError("Audio unavailable") }
+    if video.isVideoOrientationSupported { video.videoOrientation = orientation }
+    let files = try CaptureInbox(video:true)
+    directFiles = files
+    direct.minFreeDiskSpaceLimit = 64 * 1024 * 1024
+    protectRecording()
+    direct.startRecording(to:files.main,recordingDelegate:self)
   }
+  // A stop can arrive before the delegate confirms startup. Keep the URL
+  // reserved until didFinish, even after isRecording becomes false.
+  func stopDirect() {
+    dispatchPrecondition(condition:.onQueue(queue))
+    guard directURL != nil, !finishing, let id = takes.current else { return }
+    finishing = true
+    emit(["recordingID":id,"finishing":true])
+    if direct.isRecording { direct.stopRecording() }
+  }
+
   func fileOutput(_ output:AVCaptureFileOutput,didStartRecordingTo fileURL:URL,from connections:[AVCaptureConnection]) {
-    emit(["recording":true])
+    queue.async {
+      guard self.directURL?.lastPathComponent == fileURL.lastPathComponent, let id = self.takes.current else { return }
+      if self.finishing {
+        if self.direct.isRecording { self.direct.stopRecording() }
+      } else { self.emit(["recordingID":id,"recording":true]) }
+    }
   }
   func fileOutput(_ output:AVCaptureFileOutput,didFinishRecordingTo fileURL:URL,
     from connections:[AVCaptureConnection],error:Error?) {
     queue.async {
+      guard self.directURL?.lastPathComponent == fileURL.lastPathComponent, let id = self.takes.current else { return }
       self.detachAudio()
+      var info = [String:String]()
       if error == nil || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true {
-        self.emit(["file":fileURL.absoluteString])
-      } else { self.emit(["error":"Native recording failed"]) }
+        info["file"] = self.directURL?.absoluteString
+      } else {
+        try? FileManager.default.removeItem(at:fileURL)
+      }
+      if let error { info["error"] = error.localizedDescription }
+      #if DEBUG
+      print("[record] native=\(self.mode) duration=\(output.recordedDuration.seconds) errors=\(error == nil ? 0 : 1)")
+      #endif
+      self.directFiles = nil
+      self.completeRecording(id,info:info)
     }
   }
 }

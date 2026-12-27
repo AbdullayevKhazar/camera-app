@@ -1,19 +1,7 @@
-import { File } from 'expo-file-system';
-import { Asset, getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library';
-import { useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
-
-type PendingPhoto = { uri: string; original?: string; reason: 'permission' | 'save' };
-
-function removeTemporaryPhoto(uri: string) {
-  try {
-    const file = new File(uri);
-    if (file.exists) file.delete();
-  } catch {
-    // iOS can purge the temporary directory independently of the Photos asset.
-    if (__DEV__) console.warn('Could not remove temporary capture.');
-  }
-}
+import { requireNativeModule } from 'expo';
+import { getPermissionsAsync, requestPermissionsAsync } from 'expo-media-library';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { createSaveQueue, type Inbox } from './saveQueue';
 
 async function canAddPhotos() {
   const permission = await getPermissionsAsync(true);
@@ -21,60 +9,28 @@ async function canAddPhotos() {
   return (await requestPermissionsAsync(true)).granted;
 }
 
+const queue = createSaveQueue(requireNativeModule<Inbox>('FrameEngine'), canAddPhotos);
+
 export function usePhotoCapture() {
-  const inFlight = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<PendingPhoto>();
-  const [saved, setSaved] = useState(false);
-
+  const { busy, pending, lastSaved, thumbnail } = useSyncExternalStore(queue.subscribe, queue.read);
+  const [acknowledged, acknowledge] = useState(lastSaved);
   useEffect(() => {
-    if (!saved) return;
-    const timer = setTimeout(() => setSaved(false), 1500);
+    void queue.restore();
+  }, []);
+  useEffect(() => {
+    if (!lastSaved || lastSaved === acknowledged) return;
+    const timer = setTimeout(() => acknowledge(lastSaved), 1500);
     return () => clearTimeout(timer);
-  }, [saved]);
+  }, [lastSaved, acknowledged]);
 
-  async function save(file?: string, original?: string) {
-    // Block a second shutter event even before React renders the disabled control.
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    setSaved(false);
-    let uri = pending?.uri ?? file;
-    original = pending?.original ?? original;
-    try {
-      if (!uri) return;
-      if (!(await canAddPhotos())) {
-        setPending({ uri, original, reason: 'permission' });
-        return;
-      }
-      if (original) {
-        await Asset.create(uri);
-        removeTemporaryPhoto(uri);
-        uri = original;
-        original = undefined;
-      }
-      await Asset.create(uri);
-      setPending(undefined);
-      setSaved(true);
-      removeTemporaryPhoto(uri);
-    } catch {
-      if (uri) {
-        setPending({ uri, original, reason: 'save' });
-      } else {
-        Alert.alert('Could not take photo', 'Check available storage and try again.');
-      }
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
-
-  function discard() {
-    if (!pending || inFlight.current) return;
-    removeTemporaryPhoto(pending.uri);
-    if (pending.original) removeTemporaryPhoto(pending.original);
-    setPending(undefined);
-  }
-
-  return { busy, saved, pending, save, discard };
+  return {
+    busy,
+    pending,
+    lastSaved,
+    thumbnail,
+    saved: !busy && !pending && lastSaved !== acknowledged,
+    save: queue.save,
+    retry: () => void queue.retry(pending),
+    discard: () => void queue.discard(pending),
+  };
 }
